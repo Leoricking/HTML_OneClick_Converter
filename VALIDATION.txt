@@ -1,3 +1,6 @@
+- v2.5.49 detects wide sticky headers at the viewport top and hides them only after verifying they remain pinned after scrolling
+- v2.5.49 regression covers pinned sticky header, moving sticky content, and oversized sticky panels
+- v2.5.49 restores hidden sticky header styles after capture
 - v2.5.48 regression reproduces viewport=603 px / stride=422 px and verifies a full first tile gives tile 2 a 181 px overlap instead of a negative source offset
 - v2.5.48 first-tile limit tests cover large stride, small stride, fast-static, and single-tile cases
 - v2.5.47 dynamic-page stride is 70% of viewport height, retaining about 30% overlap while preserving wait and stitching checks
@@ -14,6 +17,9 @@
 - v2.5.16 checks alternative nested candidates and document.scrollingElement before capture
 Validation report
 =================
+- v2.5.50 regression reproduces the reported 797 px screenshot / 1.5 DPR / 562 CSS px viewport mismatch and measures only 531.33 CSS px of source coverage
+- v2.5.50 stitches from native source pixel scale without stretching missing vertical pixels and requires a dimension-checked CDP tail capture
+- v2.5.50 records source frame mismatch and tail-fill diagnostics; refuses tail downloads when the captured dimensions are insufficient
 - v2.5.44 regression verifies stable inner scrollers qualify for the existing 70%-viewport fast stride after a reversible mutation probe
 - v2.5.44 data-heavy pages (Garmin, tables, grids, canvas) remain on conservative stride
 - v2.5.44 mutation probe watches both the page body and the active same-origin iframe body before enabling the fast stride

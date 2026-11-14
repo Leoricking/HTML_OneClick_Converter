@@ -98,6 +98,24 @@ function mapCaptureRectToPixels(rect, imageWidth, imageHeight, viewportWidth, vi
   };
 }
 
+// Screenshot APIs can return a frame shorter than innerHeight (Opera's
+// debugger capture did this at 150% zoom: 797 px for a 562 CSS px viewport).
+// Pixel ratio, rather than the requested viewport size, is the source of truth
+// for how much page content those pixels actually contain.
+function getCaptureSourceCssHeight(sourcePixelHeight, dpr) {
+  return Math.max(0, Number(sourcePixelHeight) || 0) / Math.max(1, Number(dpr) || 1);
+}
+
+function hasCoveredBottomFrame(actualY, liveMaxY, coveredCss, frameCssHeight, dpr) {
+  return actualY >= liveMaxY - 3 &&
+    Math.abs(coveredCss - (actualY + frameCssHeight)) <= 0.5 / dpr;
+}
+
+function getCaptureDrawableCssHeight(sourcePixelHeight, dpr, sourceTopCss, requestedCssHeight) {
+  const available = getCaptureSourceCssHeight(sourcePixelHeight, dpr) - Math.max(0, Number(sourceTopCss) || 0);
+  return Math.max(0, Math.min(Math.max(0, Number(requestedCssHeight) || 0), available));
+}
+
 function getChatGPTCaptureLayout(contentRect) {
   const sidebarWidth = Math.max(0, contentRect.left);
   const contentWidth = Math.max(1, contentRect.width);
@@ -107,8 +125,18 @@ function getChatGPTCaptureLayout(contentRect) {
 function isFixedCaptureChrome(element, rect, viewportWidth, viewportHeight, styleReader = globalThis.getComputedStyle) {
   if (!element || !rect || typeof styleReader !== "function") return false;
   const style = styleReader(element);
-  if (style.position !== "fixed" || rect.width <= 1 || rect.height <= 1 ||
+  const isFixed = style.position === "fixed";
+  const isSticky = style.position === "sticky";
+  if ((!isFixed && !isSticky) || rect.width <= 1 || rect.height <= 1 ||
       rect.right <= 0 || rect.bottom <= 0 || rect.left >= viewportWidth || rect.top >= viewportHeight) return false;
+  // Sticky site headers (for example SwimLab's two-row navigation) are not
+  // fixed in CSS, but stay pinned over the page after scrolling and obscure
+  // the next screenshot tile. Candidate them only at the top edge and only
+  // when they span most of the viewport; movement is verified after scroll.
+  if (isSticky) {
+    const stickyHeaderMaxHeight = Math.min(220, Math.max(80, viewportHeight * 0.3));
+    return rect.top <= 32 && rect.width >= viewportWidth * 0.65 && rect.height <= stickyHeaderMaxHeight;
+  }
   const cornerPinned = (rect.left <= 32 || rect.right >= viewportWidth - 32) &&
     (rect.top <= 32 || rect.bottom >= viewportHeight - 32);
   const horizontalChromeBar = rect.height <= 40 && rect.width >= viewportWidth * 0.65 &&
@@ -671,11 +699,10 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           rect.left < viewportWidth && rect.top < viewportHeight;
       };
 
-      // Snapshot only compact controls pinned to viewport corners/edges. They
-      // belong in the first tile, but repeating them at every overlap makes a
-      // long page look corrupted. Their fixed position is re-verified after
-      // scrolling before any element is hidden; ordinary content and sticky
-      // rows are never filtered by this path.
+      // Snapshot compact fixed controls and wide sticky top headers. They
+      // belong in the first tile, but repeated overlays obscure page content
+      // in later tiles. Their pinned position is re-verified after scrolling
+      // before any element is hidden; ordinary moving content is preserved.
       if (!chatGPTContentCapture && !iframeContentCapture) {
         const fixedCandidates = [...document.querySelectorAll("body *")].filter((element) => {
           const rect = element.getBoundingClientRect();
@@ -1131,7 +1158,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
             priority: element.style.getPropertyPriority("visibility")
           }));
           for (const item of repeatedFixedUiOriginals) item.element.style.setProperty("visibility", "hidden", "important");
-          sendProgress(jobId, null, "", "", { event: "repeated-fixed-ui-filter",
+          sendProgress(jobId, null, "", "", { event: "repeated-pinned-ui-filter",
             hiddenCount: repeatedFixedUiOriginals.length,
             controls: repeatedFixedUiOriginals.map(({ element }) => {
               const rect = element.getBoundingClientRect();
@@ -1145,9 +1172,23 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           scrollY: actualY, image: { width: image.width, height: image.height }, outputCoveredCss,
           sourceOrigin: captured.source || "debugger-or-tab-capture", segmentFormat: "png-lossless" });
         const sourceRect = mapCaptureRectToPixels(captureRect, image.width, image.height, viewportWidth, viewportHeight);
-        const sourceScaleY = sourceRect.scaleY;
+        // Do not stretch a short screenshot to the full CSS viewport. That
+        // distorts text and shifts tile seams; use the device pixel ratio for
+        // vertical source coordinates and track the pixels actually present.
+        const sourceScaleY = dpr;
+        const sourceCssHeight = getCaptureSourceCssHeight(sourceRect.height, dpr);
+        const expectedSourceCssHeight = captureRect.height;
+        if (i === 0 && Math.abs(sourceCssHeight - expectedSourceCssHeight) > 2) {
+          sendProgress(jobId, null, "偵測到瀏覽器截圖高度與視窗不同，將依實際影像尺寸拼接，必要時補擷取頁尾…", "warning", {
+            event: "capture-frame-size-mismatch",
+            expectedCssHeight: expectedSourceCssHeight,
+            actualCssHeight: sourceCssHeight,
+            imageHeight: image.height,
+            dpr
+          });
+        }
         const sourceTopCss = i === 0 ? 0 : outputCoveredCss - actualY;
-        if (isCoveredClampedTail(sourceTopCss, captureViewportHeight, outputCoveredCss, actualY, getMaxScrollY(), bottomClampPx)) {
+        if (isCoveredClampedTail(sourceTopCss, sourceCssHeight, outputCoveredCss, actualY, getMaxScrollY(), bottomClampPx)) {
           // At a short-clamped page tail this frame adds no pixels: the prior
           // tile already reaches the actual visible bottom. The reported max
           // may be a few pixels too large (e.g. 4099 vs 4068); skip this empty
@@ -1155,19 +1196,20 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           image.close?.();
           break;
         }
-        if (sourceTopCss < -2 || sourceTopCss >= captureViewportHeight) {
+        if (sourceTopCss < -2 || sourceTopCss >= sourceCssHeight) {
           image.close?.();
           throw new Error(`拼接位置不連續（第 ${i + 1} 段：要求 ${Math.round(y)} px、實際 ${Math.round(actualY)} px、已覆蓋 ${Math.round(outputCoveredCss)} px、視窗 ${Math.round(captureViewportHeight)} px），已停止以免輸出缺列。`);
         }
         const firstTileLimit = i === 0
           ? getFirstCaptureTileLimit(height, captureViewportHeight, captureStepStride, fastStaticStride, uniqueSteps.length === 1)
-          : captureViewportHeight - sourceTopCss;
-        const drawCssHeight = Math.min(firstTileLimit, captureViewportHeight - sourceTopCss, height - outputCoveredCss);
+          : sourceCssHeight - sourceTopCss;
+        const drawCssHeight = getCaptureDrawableCssHeight(sourceRect.height, dpr, sourceTopCss,
+          Math.min(firstTileLimit, sourceCssHeight - sourceTopCss, height - outputCoveredCss));
         if (drawCssHeight <= 0) { image.close?.(); break; }
         const sourcePixelTop = sourceRect.y + Math.round(Math.max(0, sourceTopCss) * sourceScaleY);
         const sourcePixelLeft = sourceRect.x;
         const sourcePixelWidth = Math.min(image.width - sourcePixelLeft, sourceRect.width);
-        const sourcePixelHeight = Math.min(image.height - sourcePixelTop, Math.round(drawCssHeight * sourceScaleY));
+        const sourcePixelHeight = Math.min(sourceRect.y + sourceRect.height - sourcePixelTop, Math.round(drawCssHeight * sourceScaleY));
         const destinationPixelHeight = Math.round(drawCssHeight * dpr);
         if (sourcePixelHeight <= 0 || destinationPixelHeight <= 0) {
           image.close?.();
@@ -1190,6 +1232,10 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           drawCssHeight, outputCoveredCss, pageHeight: height, dimensions: { width: outputWidth, height: outputHeight } });
         image.close?.();
         await flushCompleteParts(outputCoveredCss);
+        // The physical frame can end before the nominal viewport. At the
+        // live bottom, hand the uncovered strip to the tail capture instead
+        // of taking the same scroll frame again.
+        if (hasCoveredBottomFrame(actualY, getMaxScrollY(), outputCoveredCss, sourceCssHeight, dpr)) break;
         if (i === uniqueSteps.length - 1 && outputCoveredCss < height - 2) {
           // Infinite-scroll sites can extend after the original last planned
           // tile. Add another iteration and keep following the covered edge.
@@ -1197,12 +1243,6 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           sendProgress(jobId, { done: i + 1, total: uniqueSteps.length,
             message: `頁面新增內容，延長擷取至第 ${uniqueSteps.length} 段…` },
             "偵測到頁面載入更多內容，正在接續擷取…");
-        }
-        if (actualY >= getMaxScrollY() - 3 && outputCoveredCss >= captureViewportHeight + getMaxScrollY() - 2) {
-          // The live page reached its bottom before the preflight segment
-          // estimate. It has been fully covered, so do not revisit the same
-          // viewport for the remaining stale planned tiles.
-          break;
         }
       }
 
@@ -1266,25 +1306,24 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       }
 
       const bottomGap = height - outputCoveredCss;
-      if (bottomGap > 2 && bottomClampPx > 0 && bottomGap <= bottomClampPx + 2) {
-        if (activeScroller) throw new Error("內部捲動頁尾仍有像素未覆蓋；為避免裁掉資料，已取消下載。");
+      if (bottomGap > 2 && backgroundMode === "debugger" && !activeScroller) {
         const tailCapture = await captureSegmentWithRetry(jobId, windowId, {
           ...segmentCaptureOptions,
-          ...(backgroundMode === "debugger" ? { clip: { x: 0, y: outputCoveredCss, width, height: bottomGap, scale: 1 } } : {})
+          clip: { x: 0, y: outputCoveredCss, width, height: bottomGap, scale: 1 }
         }, "頁尾補擷取");
         const tailImage = await loadImage(tailCapture.dataUrl);
-        if (tailCapture.mode === "visible") {
-          const sourceScale = tailImage.height / Math.max(1, viewportHeight);
-          const sourceTop = Math.max(0, (outputCoveredCss - getScrollY()) * sourceScale);
-          const sourceHeight = Math.min(tailImage.height - sourceTop, bottomGap * sourceScale);
-          drawAcrossParts(tailImage, 0, sourceTop, tailImage.width, sourceHeight,
-            0, outputCoveredCss, width, bottomGap, true);
-        } else {
-          drawAcrossParts(tailImage, 0, 0, tailImage.width, tailImage.height,
-            0, outputCoveredCss, width, bottomGap, true);
+        const expectedTailHeight = Math.round(bottomGap * dpr);
+        if (tailCapture.mode !== "debugger" || Math.abs(tailImage.height - expectedTailHeight) > 1 ||
+            Math.abs(tailImage.width - outputWidth) > 1) {
+          const actual = { width: tailImage.width, height: tailImage.height };
+          tailImage.close?.();
+          throw new Error(`頁尾補擷取尺寸不足（實際 ${actual.width}×${actual.height}，預期 ${outputWidth}×${expectedTailHeight}）；已取消下載以免漏資料。`);
         }
+        drawAcrossParts(tailImage, 0, 0, outputWidth, expectedTailHeight,
+          0, outputCoveredCss, width, bottomGap, true);
         outputCoveredCss += bottomGap;
         tailImage.close?.();
+        sendProgress(jobId, null, "頁尾補擷取完成。", "", { event: "capture-tail-filled", height: bottomGap, imageHeight: expectedTailHeight });
       }
       if (outputCoveredCss < height - 2) {
         throw new Error(`長圖只拼接到 ${Math.round(outputCoveredCss)} / ${Math.round(height)} px；已取消下載，請重試。`);

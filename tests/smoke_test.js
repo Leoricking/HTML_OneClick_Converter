@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-if (manifest.version !== "2.5.48") throw new Error("manifest version must be 2.5.48");
+if (manifest.version !== "2.5.51") throw new Error("manifest version must be 2.5.51");
 for (const permission of ["activeTab", "scripting", "downloads", "storage", "pageCapture", "clipboardWrite", "identity", "debugger"]) {
   if (!manifest.permissions.includes(permission)) throw new Error(`missing permission: ${permission}`);
 }
@@ -19,6 +19,22 @@ const html = read("popup.html");
 const popupSource = read("popup.js");
 const backgroundSource = read("background.js");
 const captureSource = read("capture.js");
+const sourceFrameMath = vm.runInNewContext(`${captureSource}\n({cssHeight:getCaptureSourceCssHeight(797,1.5),draw:getCaptureDrawableCssHeight(797,1.5,138.3333333333,562)})`, { chrome: { runtime: { onMessage: { addListener() {} } } } });
+if (Math.abs(sourceFrameMath.cssHeight - 531.3333333333) > 0.01 || Math.abs(sourceFrameMath.draw - 393) > 0.02) {
+  throw new Error("797 px at DPR 1.5 must represent 531.33 CSS px and preserve native, non-stretched source coverage");
+}
+if (!captureSource.includes("const sourceScaleY = dpr") || !captureSource.includes('clip: { x: 0, y: outputCoveredCss, width, height: bottomGap, scale: 1 }') ||
+    !captureSource.includes("Math.abs(tailImage.height - expectedTailHeight) > 1") || !captureSource.includes('event: "capture-frame-size-mismatch"')) {
+  throw new Error("capture must use native screenshot pixel scale, diagnose short frames, and dimension-check a CDP tail fill");
+}
+const bottomFrameCases = vm.runInNewContext(`${captureSource}
+[hasCoveredBottomFrame(1851.3333740234375,1851,2382.666707356771,797/1.5,1.5),
+ hasCoveredBottomFrame(1810,1851,1810+797/1.5,797/1.5,1.5),
+ hasCoveredBottomFrame(1851.3333740234375,1851,2370,797/1.5,1.5)]`, { chrome: { runtime: { onMessage: { addListener() {} } } } });
+if (String(bottomFrameCases) !== "true,false,false" ||
+    captureSource.indexOf("if (hasCoveredBottomFrame(actualY") > captureSource.indexOf("uniqueSteps.push(null)")) {
+  throw new Error("The logged sixth tile must proceed to the tail clip, without retrying the same viewport");
+}
 const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 if (!(html.indexOf('id="capture-full"') < html.indexOf('id="progress"') && html.indexOf('id="progress"') < html.indexOf('id="save-page-pdf"'))) {
   throw new Error("full-page capture feedback must appear in the visible image-capture section");
@@ -477,7 +493,7 @@ for (const name of ["popup.html", "popup.js", "popup.css", "README.md", "VALIDAT
   }
   if (captureSource.includes("(panelY + sourceTopCss) * dpr")) throw new Error("sidebar source crop offset must not be added to its destination Y");
   if (captureSource.indexOf("const isVisible =") < 0 || captureSource.indexOf("const isVisible =") > captureSource.indexOf("const fixedCandidates =")) throw new Error("isVisible must be initialized before the fixed-control scan");
-  for (const marker of ["capture-full-page-segment", "begin-full-page-capture-session", "end-full-page-capture-session", "begin-full-page-download", "append-full-page-download", "finish-full-page-download", "window.scrollTo(0, targetY)", "const conservativeStride = getDynamicCaptureStride(captureStepHeight)", "function getDynamicCaptureStride(viewportHeight)", "function getFastStaticCaptureStride(viewportHeight)", "MutationObserver", "garmin\\.com", "fastStaticStride", "getFirstCaptureTileLimit(height, captureViewportHeight, captureStepStride, fastStaticStride, uniqueSteps.length === 1)", "bottomClampPx", "outputCoveredCss", "第 ${i + 1} 段截圖高度無效", "長圖只拼接到", "for (let y = 0; y < scrollRange; y += captureStepStride)", "isFixedCaptureChrome", "repeated-fixed-ui-filter", "repeatedFixedUiOriginals", "網頁沒有捲動到第", "persistentSidePanelRoots", "persistentSidePanelRegions", "scrollCandidates", "panelSteps", "const panelY = panelSteps[index]", "panel.scroller.scrollTop = Math.min(panelY, panel.scrollRange)", "panel.contentHeight - panelY", "panel.originalScrollTop", 'ctx.clip("evenodd")', "panel.scroller.scrollTop = 0", "finally", "window.scrollTo(original.x"]) {
+  for (const marker of ["capture-full-page-segment", "begin-full-page-capture-session", "end-full-page-capture-session", "begin-full-page-download", "append-full-page-download", "finish-full-page-download", "window.scrollTo(0, targetY)", "const conservativeStride = getDynamicCaptureStride(captureStepHeight)", "function getDynamicCaptureStride(viewportHeight)", "function getFastStaticCaptureStride(viewportHeight)", "MutationObserver", "garmin\\.com", "fastStaticStride", "getFirstCaptureTileLimit(height, captureViewportHeight, captureStepStride, fastStaticStride, uniqueSteps.length === 1)", "bottomClampPx", "outputCoveredCss", "第 ${i + 1} 段截圖高度無效", "長圖只拼接到", "for (let y = 0; y < scrollRange; y += captureStepStride)", "isFixedCaptureChrome", "repeated-pinned-ui-filter", "repeatedFixedUiOriginals", "網頁沒有捲動到第", "persistentSidePanelRoots", "persistentSidePanelRegions", "scrollCandidates", "panelSteps", "const panelY = panelSteps[index]", "panel.scroller.scrollTop = Math.min(panelY, panel.scrollRange)", "panel.contentHeight - panelY", "panel.originalScrollTop", 'ctx.clip("evenodd")', "panel.scroller.scrollTop = 0", "finally", "window.scrollTo(original.x"]) {
     if (!captureSource.includes(marker)) throw new Error(`background-safe capture feature missing: ${marker}`);
   }
   if (!backgroundSource.includes('const captureFormat = "png"') || !backgroundSource.includes('createImagePage(options.oneNoteSectionId, pngBlob')) {
@@ -579,10 +595,19 @@ const fixedUiOutcomes = vm.runInNewContext(`${captureSource}\n(() => {
   const centerRect = { left: 500, top: 400, right: 548, bottom: 448, width: 48, height: 48 };
   const centeredWidget = { getBoundingClientRect: () => centerRect };
   const centralUiPreserved = !isFixedCaptureChrome(centeredWidget, centerRect, 1433, 1132, () => style);
-  return { stillFixed, movedContentRejected, centralUiPreserved };
+  const stickyStyle = { position: "sticky" };
+  const stickyRect = { left: 0, top: 0, right: 1433, bottom: 134, width: 1433, height: 134 };
+  const stickyHeader = { getBoundingClientRect: () => stickyRect };
+  const stickyHeaderDetected = isRepeatedFixedCaptureUi(stickyHeader, stickyRect, 1433, 900, () => stickyStyle);
+  const movedStickyRect = { ...stickyRect, top: -64, bottom: 70 };
+  const movingStickyContent = { getBoundingClientRect: () => movedStickyRect };
+  const movingStickyPreserved = !isRepeatedFixedCaptureUi(movingStickyContent, stickyRect, 1433, 900, () => stickyStyle);
+  const tallStickyRect = { ...stickyRect, bottom: 500, height: 500 };
+  const oversizedStickyPreserved = !isFixedCaptureChrome({ getBoundingClientRect: () => tallStickyRect }, tallStickyRect, 1433, 900, () => stickyStyle);
+  return { stillFixed, movedContentRejected, centralUiPreserved, stickyHeaderDetected, movingStickyPreserved, oversizedStickyPreserved };
 })()`, fixedUiContext);
-if (!fixedUiOutcomes.stillFixed || !fixedUiOutcomes.movedContentRejected || !fixedUiOutcomes.centralUiPreserved) {
-  throw new Error("only small fixed edge controls that remain stationary across scrolling may be hidden from later tiles");
+if (!fixedUiOutcomes.stillFixed || !fixedUiOutcomes.movedContentRejected || !fixedUiOutcomes.centralUiPreserved || !fixedUiOutcomes.stickyHeaderDetected || !fixedUiOutcomes.movingStickyPreserved || !fixedUiOutcomes.oversizedStickyPreserved) {
+  throw new Error("only edge-fixed controls or verified wide sticky headers may be hidden from later tiles");
 }
 const sensorOutcomes = vm.runInNewContext(`${captureSource}\n(() => {
   const declarations = new Map();
@@ -651,7 +676,7 @@ if (!speedOutcomes.stableInner || speedOutcomes.shortPage || speedOutcomes.noObs
 if (!captureSource.includes("const mutationRoots = [...new Set([body, activeScroller?.ownerDocument?.body].filter(Boolean))]")) {
   throw new Error("fast stride must observe both the page and active iframe body for content mutations");
 }
-console.log("Smoke tests passed: v2.5.48 large-stride stitching regression, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
+console.log("Smoke tests passed: v2.5.51 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
