@@ -76,7 +76,18 @@ async function captureTabViewport(tabId, options, jobId) {
   const format = options?.format === "jpeg" ? "jpeg" : "png";
   const clip = options?.clip && typeof options.clip === "object" ? options.clip : null;
   const params = { format, fromSurface: true, captureBeyondViewport: Boolean(clip) };
-  if (clip) params.clip = clip;
+  if (clip) {
+    // CDP's legacy clip coordinates use device-independent page units.
+    // CSS DOM positions must scale with page zoom together with the extent;
+    // scaling only the output magnifies a smaller region and crops its edges.
+    const zoom = Number.isFinite(session.originalZoom) && session.originalZoom > 0
+      ? session.originalZoom : await chrome.tabs.getZoom(tabId);
+    params.clip = {
+      x: clip.x * zoom, y: clip.y * zoom,
+      width: clip.width * zoom, height: clip.height * zoom,
+      scale: clip.scale || 1
+    };
+  }
   if (format === "jpeg" && Number.isFinite(options?.quality)) params.quality = options.quality;
   const result = await debuggerCommand(session.target, "Page.captureScreenshot", params);
   if (typeof result?.data !== "string" || !result.data) throw new Error("瀏覽器沒有回傳來源分頁截圖資料。");

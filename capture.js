@@ -22,6 +22,11 @@ function evaluateCaptureScrollClamp(requestedY, maxY, actualY, bottomTolerance =
 // Pick each tile from the actual covered frontier instead of a precomputed
 // scroll list. If a page clamps one scroll by a few pixels, this keeps that
 // difference from accumulating across later tiles.
+function getCaptureWheelCorrection(targetY, actualY) {
+  const remaining = targetY - actualY;
+  return Math.abs(remaining) <= 3 ? 0 : Math.max(-1200, Math.min(1200, remaining));
+}
+
 function getNextCaptureTarget(outputCoveredCss, viewportHeight, stride, afterFirstTile = false) {
   // The first tile is intentionally shortened to preserve a broad overlap.
   // Its next target is exactly one stride; subsequent tiles end at their real
@@ -116,10 +121,66 @@ function getCaptureDrawableCssHeight(sourcePixelHeight, dpr, sourceTopCss, reque
   return Math.max(0, Math.min(Math.max(0, Number(requestedCssHeight) || 0), available));
 }
 
+function mapNativeCaptureRect(rect, imageWidth, imageHeight, viewportWidth, bottomGutterCss = 0) {
+  const scale = imageWidth / Math.max(1, viewportWidth);
+  const x = Math.round(rect.left * scale), y = Math.round(rect.top * scale);
+  return {x,y,width:Math.max(1,Math.min(imageWidth-x,Math.round(rect.width*scale))),
+    height:Math.max(0,Math.min(imageHeight-y-Math.ceil(bottomGutterCss*scale),Math.round(rect.height*scale))),scaleX:scale,scaleY:scale};
+}
+
 function getChatGPTCaptureLayout(contentRect) {
   const sidebarWidth = Math.max(0, contentRect.left);
   const contentWidth = Math.max(1, contentRect.width);
   return { sidebarWidth, contentWidth, outputWidth: sidebarWidth + contentWidth };
+}
+
+function getCapturePanelMask(panel, top, bottom, footerTop = Infinity) {
+  const start = Math.max(top, panel.startCss || 0);
+  const end = Math.min(bottom, footerTop);
+  return end > start ? {top:start, height:end-start} : null;
+}
+
+function collectCaptureUiNodes(root) {
+  const result = [];
+  for (const node of root.querySelectorAll("*")) {
+    result.push(node);
+    if (node.shadowRoot) result.push(...collectCaptureUiNodes(node.shadowRoot));
+  }
+  return result;
+}
+
+function isCaptureBackToTop(element, rect, styleReader = globalThis.getComputedStyle) {
+  const identity = `${element.id || ""} ${element.className?.baseVal || element.className || ""} ${element.getAttribute?.("aria-label") || ""} ${element.getAttribute?.("title") || ""}`;
+  const label = String(element.textContent || "").trim();
+  const named = /back[-_ ]?to[-_ ]?top|scroll[-_ ]?to[-_ ]?top/i.test(identity);
+  const control = /^(BUTTON|A)$/.test(element.tagName || "");
+  const labelled = /^(back to top|scroll to top|回到頂端|返回頂部|回頂部)$/i.test(label);
+  if (!(named || (control && labelled)) || rect.width <= 1 || rect.width > 350 ||
+      rect.height <= 1 || rect.height > 100) return false;
+  for (let node = element; node; node = node.parentElement) {
+    const position = styleReader(node).position;
+    if (position === "fixed" || position === "sticky") return true;
+  }
+  return false;
+}
+
+function isCaptureFeedbackWidget(element, rect, vw) {
+  const identity = `${element.id || ""} ${element.className?.baseVal || element.className || ""} ${element.getAttribute?.("src") || ""} ${element.getAttribute?.("title") || ""} ${element.getAttribute?.("aria-label") || ""}`;
+  return /feedback|usabilla|qualtrics/i.test(identity) &&
+    rect.width > 1 && rect.width <= 100 && rect.height > 1 && rect.height <= 450 &&
+    (rect.left <= 40 || rect.right >= vw - 40);
+}
+
+function isCaptureSidebarPanel(element, rect, vw, vh, styleReader) {
+  const style = styleReader(element);
+  const identity = `${element.id || ""} ${element.className?.baseVal || element.className || ""} ${element.getAttribute?.("aria-label") || ""}`;
+  const named = /sidebar|side[-_ ]?panel|sidenav|table.of.contents|on.this.page|page.toc/i.test(identity);
+  const pinned = style.position === "fixed" || style.position === "sticky";
+  const edge = rect.left <= 8 || rect.right >= vw - 8;
+  const sideColumn = rect.right <= vw * 0.34 || rect.left >= vw * 0.66;
+  const narrow = rect.width > 1 && rect.width <= Math.min(520, vw * 0.42);
+  return narrow && ((edge && rect.height >= vh * 0.35 && (named || pinned)) ||
+    (sideColumn && named && pinned && rect.height >= vh * 0.2));
 }
 
 function isFixedCaptureChrome(element, rect, viewportWidth, viewportHeight, styleReader = globalThis.getComputedStyle) {
@@ -144,7 +205,9 @@ function isFixedCaptureChrome(element, rect, viewportWidth, viewportHeight, styl
   const verticalChromeBar = rect.width <= 40 && rect.height >= viewportHeight * 0.6 &&
     (rect.left <= 32 || rect.right >= viewportWidth - 32);
   const compactWidget = rect.width <= 180 && rect.height <= 180 && cornerPinned;
-  return compactWidget || horizontalChromeBar || verticalChromeBar;
+  const verticalFeedback = rect.width <= 60 && rect.height <= 300 &&
+    (rect.left <= 32 || rect.right >= viewportWidth - 32);
+  return compactWidget || horizontalChromeBar || verticalChromeBar || verticalFeedback;
 }
 
 function isRepeatedFixedCaptureUi(element, initialRect, viewportWidth, viewportHeight,
@@ -478,6 +541,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     let repeatedFixedUiFiltered = false;
     let debuggerSessionStarted = false;
     let bottomClampPx = 0;
+    let tailSpacer = null;
     let scrollProbeDiagnostics = "尚未執行滾輪驗證";
     let captureScrollInputPoint = null;
     const resizeSensorHitTestOriginals = [];
@@ -501,6 +565,9 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       resizeSensorHitTestOriginals.push(...disableCaptureResizeSensorHitTesting(document));
       const viewportWidth = window.innerWidth;
       const viewportHeight = window.innerHeight;
+      // Native frames contain browser scrollbars. Keep the native sampling
+      // scale, but never count their bottom pixels as article coverage.
+      const bottomGutterCss = Math.max(0, viewportHeight - root.clientHeight);
       const pageWidth = Math.max(root.scrollWidth, body.scrollWidth || 0, root.clientWidth);
       let pageHeight = getCaptureDocumentHeight(root, body);
       let windowRange = Math.max(0, pageHeight - viewportHeight);
@@ -704,11 +771,11 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // in later tiles. Their pinned position is re-verified after scrolling
       // before any element is hidden; ordinary moving content is preserved.
       if (!chatGPTContentCapture && !iframeContentCapture) {
-        const fixedCandidates = [...document.querySelectorAll("body *")].filter((element) => {
+        const fixedCandidates = collectCaptureUiNodes(document).filter((element) => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
-          return isVisible(element, rect) && isFixedCaptureChrome(element, rect, viewportWidth, viewportHeight,
-            () => style);
+          return isVisible(element, rect) && (isFixedCaptureChrome(element, rect, viewportWidth, viewportHeight,
+            () => style) || isCaptureFeedbackWidget(element, rect, viewportWidth));
         });
         repeatedFixedUi = fixedCandidates.filter((element) =>
           !fixedCandidates.some((other) => other !== element && other.contains(element)))
@@ -737,11 +804,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         return /sidebar|side[-_ ]?panel|sidenav/i.test(identity);
       };
       const isPersistentSidePanel = (el, rect = el.getBoundingClientRect()) => {
-        const style = getComputedStyle(el);
-        const edge = rect.left <= 8 || rect.right >= viewportWidth - 8;
-        const narrow = rect.width <= Math.max(520, viewportWidth * 0.42);
-        const tall = rect.height >= viewportHeight * 0.35;
-        return edge && narrow && tall && (isSidebarIdentity(el) || style.position === "fixed" || style.position === "sticky");
+        return isCaptureSidebarPanel(el, rect, viewportWidth, viewportHeight, getComputedStyle);
       };
       const sidebarCandidates = (chatGPTContentCapture || iframeContentCapture) ? [] : [...document.querySelectorAll("body *")]
         .filter((el) => isVisible(el) && isPersistentSidePanel(el));
@@ -751,6 +814,14 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         }
         return true;
       });
+      // Side rails can have full-height outer boxes behind the fixed banner.
+      // Their later, header-hidden capture must never overwrite that banner.
+      const headerBottom = Math.max(0, ...[...document.querySelectorAll('header,[role="banner"],.bd-header,.navbar')]
+        .filter(el => isVisible(el))
+        .map(el => el.getBoundingClientRect())
+        .filter(rect => rect.top <= 2 && rect.bottom > 0 &&
+          rect.height < viewportHeight * 0.35 && rect.width >= viewportWidth * 0.65)
+        .map(rect => rect.bottom));
       persistentSidePanelRegions = persistentSidePanelRoots.map((el) => {
         const rect = el.getBoundingClientRect();
         let backgroundColor = "#ffffff";
@@ -777,6 +848,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         return {
           left: panelLeft,
           right: panelRight,
+          startCss: Math.max(headerBottom, rect.top + window.scrollY, 0),
           backgroundColor,
           scroller: panelScroller,
           scrollRange: panelScroller ? Math.max(0, panelScroller.scrollHeight - panelScroller.clientHeight) : 0,
@@ -839,7 +911,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
               rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } };
           }) });
       }
-      const outputScaleX = outputWidth / Math.max(1, chatGPTContentCapture ? width : viewportWidth);
+      const outputScaleX = dpr;
       for (let partIndex = 0; partIndex < partCount; partIndex++) {
         const startCss = partIndex * partCssHeight;
         const heightCss = Math.min(partCssHeight, height - startCss);
@@ -896,6 +968,12 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           newHeight: height, parts: canvases.length, outputCoveredCss });
         return true;
       };
+      const getFooterTop = () => {
+        if (activeScroller) return Infinity;
+        const footers = [...document.querySelectorAll("footer,[role='contentinfo']")]
+          .filter(el => !el.closest("article, main article") && el.getBoundingClientRect().height > 0);
+        return footers.length ? Math.min(...footers.map(el => el.getBoundingClientRect().top + window.scrollY)) : Infinity;
+      };
       const drawAcrossParts = (image, sourceX, sourceY, sourceWidth, sourceHeight, destXCss, destYCss, destWidthCss, destHeightCss, excludePanels = false) => {
         const destBottomCss = destYCss + destHeightCss;
         for (const part of canvases) {
@@ -915,7 +993,9 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
             part.ctx.beginPath();
             part.ctx.rect(0, destinationY, outputWidth, destinationHeight);
             for (const panel of persistentSidePanelRegions) {
-              part.ctx.rect(panel.left * outputScaleX, destinationY, (panel.right - panel.left) * outputScaleX, destinationHeight);
+              const mask = getCapturePanelMask(panel, overlapTop, overlapBottom, getFooterTop());
+              if (mask) part.ctx.rect(panel.left * outputScaleX, (mask.top - part.startCss) * dpr,
+                (panel.right - panel.left) * outputScaleX, mask.height * dpr);
             }
             part.ctx.clip("evenodd");
           }
@@ -976,7 +1056,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           const withinWheelSettleWindow = evaluateCaptureScrollClamp(
             requestedY, getMaxScrollY(), observedY, bottomTolerance, previousY
           ).settledNearTarget;
-          if (targetY > previousY + 3 && !withinWheelSettleWindow &&
+          if (Math.abs(targetY - observedY) > 3 && !withinWheelSettleWindow &&
               performance.now() - start >= 350 && performance.now() - lastWheelFallbackAt >= 300 &&
               wheelFallbackAttempts < 6 && backgroundMode === "debugger") {
             wheelFallbackAttempts++;
@@ -987,7 +1067,8 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
             const liveScrollers = collectLiveCaptureScrollers(document);
             const candidatePositions = new Map(liveScrollers.map((element) => [element, element.scrollTop]));
             try {
-              const wheelDeltaY = Math.max(160, targetY - getScrollY());
+              const wheelDeltaY = getCaptureWheelCorrection(Math.min(targetY, getMaxScrollY()), getScrollY());
+              const wheelDirection = Math.sign(wheelDeltaY);
               const wheelResult = await chrome.runtime.sendMessage({
                 type: "scroll-capture-by-wheel",
                 jobId,
@@ -996,24 +1077,22 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
                 // different nested pane on ChatGPT and leave the main feed at 0.
                 x: captureScrollInputPoint?.x ?? Math.round(viewportWidth * 0.68),
                 y: captureScrollInputPoint?.y ?? Math.round(viewportHeight * 0.45),
-                // ChatGPT may ignore scrollTop writes on its application shell.
-                // Its verified wheel target can move by only ~2/3 of deltaY,
-                // so send at least one full 160 px wheel quantum and retry
-                // against the measured position until the requested overlap
-                // is reached. Stitching always uses the resulting actualY.
+                // Recompute the signed remaining distance on every attempt.
+                // An overshoot must move upward, and a short remainder must
+                // not be expanded into an unconditional downward quantum.
                 deltaY: wheelDeltaY
               });
               let movedCandidate = null;
               if (wheelResult?.ok) {
                 await sleep(180);
-                if (window.scrollY > windowBeforeWheel + 3) {
+                if ((window.scrollY - windowBeforeWheel) * wheelDirection > 3) {
                   activeScroller = null;
                   activeScrollerIsReversed = false;
-                } else if (documentScroller && documentScroller.scrollTop > documentBeforeWheel + 3) {
+                } else if (documentScroller && (documentScroller.scrollTop - documentBeforeWheel) * wheelDirection > 3) {
                   activeScroller = documentScroller;
                   activeScrollerIsReversed = isReverseCaptureScroller(activeScroller);
                 } else {
-                  movedCandidate = findMovedCaptureScroller(document, candidatePositions, 1);
+                  movedCandidate = findMovedCaptureScroller(document, candidatePositions, wheelDirection);
                   if (movedCandidate) {
                     activeScroller = movedCandidate.element;
                     activeScrollerIsReversed = isReverseCaptureScroller(activeScroller);
@@ -1148,16 +1227,23 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         // Static pages verified by the reversible probe need less paint time;
         // keep the longer delay on dynamic/unknown pages to avoid missing rows.
         await sleep(fastStaticStride ? 110 : 260);
-        if (i > 0 && repeatedFixedUi.length && !repeatedFixedUiFiltered) {
+        if (i >= 0) {
           repeatedFixedUiFiltered = true;
-          const verifiedFixedUi = repeatedFixedUi.filter(({ element, rect }) =>
+          const verifiedFixedUi = (i > 0 ? repeatedFixedUi : []).filter(({ element, rect }) =>
             isRepeatedFixedCaptureUi(element, rect, viewportWidth, viewportHeight, getComputedStyle));
-          repeatedFixedUiOriginals = verifiedFixedUi.map(({ element }) => ({
+          for (const element of collectCaptureUiNodes(document)) {
+            const rect = element.getBoundingClientRect();
+            if (isVisible(element, rect) && ((i > 0 && isCaptureFeedbackWidget(element, rect, viewportWidth)) || isCaptureBackToTop(element, rect)) &&
+                !verifiedFixedUi.some(item => item.element === element)) verifiedFixedUi.push({element});
+          }
+          const newlyHidden = verifiedFixedUi.filter(({element}) =>
+            !repeatedFixedUiOriginals.some(item => item.element === element)).map(({ element }) => ({
             element,
             visibility: element.style.getPropertyValue("visibility"),
             priority: element.style.getPropertyPriority("visibility")
           }));
-          for (const item of repeatedFixedUiOriginals) item.element.style.setProperty("visibility", "hidden", "important");
+          repeatedFixedUiOriginals.push(...newlyHidden);
+          for (const item of newlyHidden) item.element.style.setProperty("visibility", "hidden", "important");
           sendProgress(jobId, null, "", "", { event: "repeated-pinned-ui-filter",
             hiddenCount: repeatedFixedUiOriginals.length,
             controls: repeatedFixedUiOriginals.map(({ element }) => {
@@ -1166,17 +1252,21 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
                 rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } };
             }) });
         }
+        const documentClip = null;
         const captured = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, `第 ${i + 1} 段`);
         const image = await loadImage(captured.dataUrl);
+        sendProgress(jobId, null, "", "", { event: "segment-capture-geometry",
+          documentClip, viewport: { width: viewportWidth, height: viewportHeight }, bottomGutterCss, dpr });
+
         sendProgress(jobId, null, "", "", { event: "segment-captured", segment: i + 1, total: uniqueSteps.length,
           scrollY: actualY, image: { width: image.width, height: image.height }, outputCoveredCss,
           sourceOrigin: captured.source || "debugger-or-tab-capture", segmentFormat: "png-lossless" });
-        const sourceRect = mapCaptureRectToPixels(captureRect, image.width, image.height, viewportWidth, viewportHeight);
+        const sourceRect = mapNativeCaptureRect(captureRect, image.width, image.height, viewportWidth, bottomGutterCss);
         // Do not stretch a short screenshot to the full CSS viewport. That
         // distorts text and shifts tile seams; use the device pixel ratio for
         // vertical source coordinates and track the pixels actually present.
-        const sourceScaleY = dpr;
-        const sourceCssHeight = getCaptureSourceCssHeight(sourceRect.height, dpr);
+        const sourceScaleY = sourceRect.scaleY;
+        const sourceCssHeight = getCaptureSourceCssHeight(sourceRect.height, sourceScaleY);
         const expectedSourceCssHeight = captureRect.height;
         if (i === 0 && Math.abs(sourceCssHeight - expectedSourceCssHeight) > 2) {
           sendProgress(jobId, null, "偵測到瀏覽器截圖高度與視窗不同，將依實際影像尺寸拼接，必要時補擷取頁尾…", "warning", {
@@ -1203,7 +1293,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         const firstTileLimit = i === 0
           ? getFirstCaptureTileLimit(height, captureViewportHeight, captureStepStride, fastStaticStride, uniqueSteps.length === 1)
           : sourceCssHeight - sourceTopCss;
-        const drawCssHeight = getCaptureDrawableCssHeight(sourceRect.height, dpr, sourceTopCss,
+        const drawCssHeight = getCaptureDrawableCssHeight(sourceRect.height, sourceScaleY, sourceTopCss,
           Math.min(firstTileLimit, sourceCssHeight - sourceTopCss, height - outputCoveredCss));
         if (drawCssHeight <= 0) { image.close?.(); break; }
         const sourcePixelTop = sourceRect.y + Math.round(Math.max(0, sourceTopCss) * sourceScaleY);
@@ -1226,7 +1316,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         }
         const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : 0;
         drawAcrossParts(image, sourcePixelLeft, sourcePixelTop, sourcePixelWidth, sourcePixelHeight,
-          mainDestinationX, outputCoveredCss, chatGPTContentCapture ? chatGPTLayout.contentWidth : width, drawCssHeight, true);
+          mainDestinationX, outputCoveredCss, chatGPTContentCapture ? chatGPTLayout.contentWidth : captureRect.width, drawCssHeight, true);
         outputCoveredCss += drawCssHeight;
         sendProgress(jobId, null, "", "", { event: "segment-stitched", segment: i + 1, total: uniqueSteps.length,
           drawCssHeight, outputCoveredCss, pageHeight: height, dimensions: { width: outputWidth, height: outputHeight } });
@@ -1306,25 +1396,29 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       }
 
       const bottomGap = height - outputCoveredCss;
-      if (bottomGap > 2 && backgroundMode === "debugger" && !activeScroller) {
-        const tailCapture = await captureSegmentWithRetry(jobId, windowId, {
-          ...segmentCaptureOptions,
-          clip: { x: 0, y: outputCoveredCss, width, height: bottomGap, scale: 1 }
-        }, "頁尾補擷取");
+      if (bottomGap > 2 && !activeScroller) {
+        tailSpacer = document.createElement("div");
+        tailSpacer.setAttribute("aria-hidden", "true");
+        tailSpacer.style.cssText = `display:block!important;position:relative!important;height:${viewportHeight}px!important;min-height:${viewportHeight}px!important;flex-shrink:0!important;pointer-events:none!important;`;
+        body.appendChild(tailSpacer);
+        const tailY = await scrollToAndWait(outputCoveredCss);
+        const tailCapture = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, "頁尾補擷取");
         const tailImage = await loadImage(tailCapture.dataUrl);
-        const expectedTailHeight = Math.round(bottomGap * dpr);
-        if (tailCapture.mode !== "debugger" || Math.abs(tailImage.height - expectedTailHeight) > 1 ||
-            Math.abs(tailImage.width - outputWidth) > 1) {
-          const actual = { width: tailImage.width, height: tailImage.height };
+        const scale = tailImage.width / viewportWidth;
+        const sourceTop = Math.max(0, outputCoveredCss - tailY) * scale;
+        const sourceHeight = bottomGap * scale;
+        if (sourceTop + sourceHeight > tailImage.height - Math.ceil(bottomGutterCss * scale) + 1) {
           tailImage.close?.();
-          throw new Error(`頁尾補擷取尺寸不足（實際 ${actual.width}×${actual.height}，預期 ${outputWidth}×${expectedTailHeight}）；已取消下載以免漏資料。`);
+          throw new Error("頁尾原尺寸影格覆蓋不足，已停止下載，請複製診斷 Log。");
         }
-        drawAcrossParts(tailImage, 0, 0, outputWidth, expectedTailHeight,
-          0, outputCoveredCss, width, bottomGap, true);
-        outputCoveredCss += bottomGap;
+        drawAcrossParts(tailImage, 0, sourceTop, tailImage.width, sourceHeight,
+          0, outputCoveredCss, viewportWidth, bottomGap, true);
         tailImage.close?.();
-        sendProgress(jobId, null, "頁尾補擷取完成。", "", { event: "capture-tail-filled", height: bottomGap, imageHeight: expectedTailHeight });
+        outputCoveredCss += bottomGap;
+        tailSpacer.remove(); tailSpacer = null;
+        sendProgress(jobId, null, "", "", {event:"capture-tail-filled",height:bottomGap,source:"native-viewport"});
       }
+
       if (outputCoveredCss < height - 2) {
         throw new Error(`長圖只拼接到 ${Math.round(outputCoveredCss)} / ${Math.round(height)} px；已取消下載，請重試。`);
       }
@@ -1348,10 +1442,11 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           }
           if (persistentSidePanelRegions.some((panel) => panel.scroller)) await sleep(200);
           await sleep(fastStaticStride ? 110 : 260);
-          const captured = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, `側欄第 ${index + 1} 段`);
+          const captured = await captureSegmentWithRetry(jobId, windowId,
+            segmentCaptureOptions, `側欄第 ${index + 1} 段`);
           const image = await loadImage(captured.dataUrl);
           const sourceScaleX = image.width / Math.max(1, viewportWidth);
-          const sourceScaleY = image.height / Math.max(1, viewportHeight);
+          const sourceScaleY = sourceScaleX;
           for (const panel of persistentSidePanelRegions) {
             const panelScrollTop = Math.min(panelY, panel.scrollRange);
             const sourceTopCss = panelY - panelScrollTop;
@@ -1396,8 +1491,11 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         for (const strip of panelStrips) {
           const panel = persistentSidePanelRegions[strip.panelIndex];
           if (!panel) continue;
-          const overlapTop = Math.max(strip.y, part.startCss);
-          const overlapBottom = Math.min(strip.y + strip.heightCss, part.startCss + part.heightCss);
+          const panelMask = getCapturePanelMask(panel, Math.max(strip.y, part.startCss),
+            Math.min(strip.y + strip.heightCss, part.startCss + part.heightCss), getFooterTop());
+          if (!panelMask) continue;
+          const overlapTop = panelMask.top;
+          const overlapBottom = panelMask.top + panelMask.height;
           if (overlapBottom <= overlapTop) continue;
           const stripBitmap = await createImageBitmap(strip.blob);
           const sourceScale = stripBitmap.height / strip.heightCss;
@@ -1426,6 +1524,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       sendProgress(jobId, { done: canvases.length, total: canvases.length, message: "下載完成" },
         `完整網頁 ${imageOptions.label} 已自動下載${canvases.length > 1 ? ` ${canvases.length} 張分段圖片` : ""}，共拼接 ${uniqueSteps.length} 段。`, "ok");
     } finally {
+      tailSpacer?.remove();
       for (const panel of persistentSidePanelRegions) {
         if (!panel.scroller) continue;
         panel.scroller.style.scrollBehavior = panel.originalScrollBehavior;

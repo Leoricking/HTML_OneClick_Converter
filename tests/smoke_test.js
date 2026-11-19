@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-if (manifest.version !== "2.5.51") throw new Error("manifest version must be 2.5.51");
+if (manifest.version !== "2.5.63") throw new Error("manifest version must be 2.5.63");
 for (const permission of ["activeTab", "scripting", "downloads", "storage", "pageCapture", "clipboardWrite", "identity", "debugger"]) {
   if (!manifest.permissions.includes(permission)) throw new Error(`missing permission: ${permission}`);
 }
@@ -23,10 +23,11 @@ const sourceFrameMath = vm.runInNewContext(`${captureSource}\n({cssHeight:getCap
 if (Math.abs(sourceFrameMath.cssHeight - 531.3333333333) > 0.01 || Math.abs(sourceFrameMath.draw - 393) > 0.02) {
   throw new Error("797 px at DPR 1.5 must represent 531.33 CSS px and preserve native, non-stretched source coverage");
 }
-if (!captureSource.includes("const sourceScaleY = dpr") || !captureSource.includes('clip: { x: 0, y: outputCoveredCss, width, height: bottomGap, scale: 1 }') ||
-    !captureSource.includes("Math.abs(tailImage.height - expectedTailHeight) > 1") || !captureSource.includes('event: "capture-frame-size-mismatch"')) {
-  throw new Error("capture must use native screenshot pixel scale, diagnose short frames, and dimension-check a CDP tail fill");
+if (!captureSource.includes("const sourceScaleY = sourceRect.scaleY") ||
+    !captureSource.includes('source:"native-viewport"') || !captureSource.includes("tailSpacer?.remove()")) {
+  throw new Error("Native viewport scale and reversible tail coverage are required");
 }
+
 const bottomFrameCases = vm.runInNewContext(`${captureSource}
 [hasCoveredBottomFrame(1851.3333740234375,1851,2382.666707356771,797/1.5,1.5),
  hasCoveredBottomFrame(1810,1851,1810+797/1.5,797/1.5,1.5),
@@ -34,6 +35,58 @@ const bottomFrameCases = vm.runInNewContext(`${captureSource}
 if (String(bottomFrameCases) !== "true,false,false" ||
     captureSource.indexOf("if (hasCoveredBottomFrame(actualY") > captureSource.indexOf("uniqueSteps.push(null)")) {
   throw new Error("The logged sixth tile must proceed to the tail clip, without retrying the same viewport");
+}
+const panelCases = vm.runInNewContext(`${captureSource}
+(() => {
+ const el={className:"bd-sidebar-primary",getAttribute(){return null;}};
+ const sticky=()=>({position:"sticky"});
+ const rect=(left,right,width,height)=>({left,right,width,height});
+ return [
+  isCaptureSidebarPanel(el,rect(175,350,175,450),1175,800,sticky),
+  isCaptureSidebarPanel({...el,className:"bd-sidebar-secondary"},rect(960,1160,200,260),1175,800,sticky),
+  isCaptureSidebarPanel(el,rect(400,800,400,500),1175,800,sticky),
+  isCaptureSidebarPanel({...el,className:"article"},rect(175,350,175,450),1175,800,sticky),
+  isCaptureSidebarPanel(el,rect(175,350,175,450),1175,800,()=>({position:"static"})),
+  isFixedCaptureChrome(el,{left:1140,right:1175,top:180,bottom:420,width:35,height:240},1175,800,()=>({position:"fixed"}))
+ ];
+})()`, {chrome:{runtime:{onMessage:{addListener(){}}}}});
+if(String(panelCases)!=="true,true,false,false,false,true") throw new Error("Inset sticky sidebars / vertical feedback classification failed");
+const footerWidgetCases=vm.runInNewContext(`${captureSource}
+(() => {
+ const panel={startCss:100};
+ const root={querySelectorAll:()=>[{id:"host",shadowRoot:{querySelectorAll:()=>[{id:"feedback"}]}}]};
+ return {
+  above:getCapturePanelMask(panel,0,80,2000),
+  crosses:getCapturePanelMask(panel,1900,2100,2000),
+  footer:getCapturePanelMask(panel,2000,2200,2000),
+  feedback:isCaptureFeedbackWidget({getAttribute:n=>n==="title"?"Feedback":null},{left:1160,right:1198,width:38,height:150},1200),
+  content:isCaptureFeedbackWidget({getAttribute:()=>"Feedback article"},{left:300,right:900,width:600,height:150},1200),
+  shadow:collectCaptureUiNodes(root).map(x=>x.id).join(",")
+ };
+})()`,{chrome:{runtime:{onMessage:{addListener(){}}}}});
+if(footerWidgetCases.above!==null || footerWidgetCases.footer!==null ||
+ footerWidgetCases.crosses.top!==1900 || footerWidgetCases.crosses.height!==100 ||
+ !footerWidgetCases.feedback || footerWidgetCases.content || footerWidgetCases.shadow!=="host,feedback") {
+ throw new Error("Sidebar mask must stop at footer; feedback scanning must include shadow DOM and exclude article content");
+}
+if(!captureSource.includes("repeatedFixedUiOriginals.push(...newlyHidden)") ||
+ captureSource.includes("i > 0 && repeatedFixedUi.length && !repeatedFixedUiFiltered")) {
+ throw new Error("Late-created feedback widgets must be rescanned and their original styles retained");
+}
+const topControlCases=vm.runInNewContext(`${captureSource}
+(() => {
+ const rect={width:140,height:36};
+ const fixed=()=>({position:"fixed"}),normal=()=>({position:"static"});
+ const button={tagName:"BUTTON",textContent:"Back to top",getAttribute:()=>null};
+ const named={tagName:"DIV",id:"back-to-top",getAttribute:()=>null};
+ return [isCaptureBackToTop(button,rect,fixed),isCaptureBackToTop(button,rect,normal),
+   isCaptureBackToTop({...button,tagName:"P"},rect,fixed),isCaptureBackToTop(named,rect,fixed),
+   isCaptureBackToTop(named,{width:900,height:400},fixed),
+   isCaptureBackToTop({...button,parentElement:{}},rect,n=>n===button?{position:"static"}:{position:"fixed"})];
+})()`,{chrome:{runtime:{onMessage:{addListener(){}}}}});
+if(String(topControlCases)!=="true,false,false,true,false,true") throw new Error("back-to-top filtering must identify floating controls and preserve ordinary text");
+if(!captureSource.includes("const outputScaleX = dpr;") || captureSource.includes("const outputScaleX = outputWidth /")) {
+ throw new Error("Horizontal and vertical destination pixel scale must match");
 }
 const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
 if (!(html.indexOf('id="capture-full"') < html.indexOf('id="progress"') && html.indexOf('id="progress"') < html.indexOf('id="save-page-pdf"'))) {
@@ -49,7 +102,7 @@ for (const marker of ["page-inventory", "wheel-preflight", "selected-scroller-ve
 for (const marker of ["function isReverseCaptureScroller", "function getCaptureLogicalScrollY", "function getCapturePhysicalScrollY", "scroll-model-detected", "reverse-negative-scrollTop"]) {
   if (!captureSource.includes(marker)) throw new Error(`reverse-scroll handling missing: ${marker}`);
 }
-for (const marker of ["chatGPTContentCapture", "event: \"chatgpt-ui-filter\"", "textarea,[contenteditable]:not([contenteditable='false'])", "document.querySelectorAll(\"form,[data-testid*='composer'],[data-testid*='prompt']\")", "mapCaptureRectToPixels(captureRect", "sourceRect.y + Math.round(Math.max(0, sourceTopCss)", "chatGPTContentCapture ? width : viewportWidth", "getChatGPTCaptureLayout(captureRect)", "chatgpt-sidebar-preserved-once", "const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : 0", "jump.*latest"]) {
+for (const marker of ["chatGPTContentCapture", "event: \"chatgpt-ui-filter\"", "textarea,[contenteditable]:not([contenteditable='false'])", "document.querySelectorAll(\"form,[data-testid*='composer'],[data-testid*='prompt']\")", "mapNativeCaptureRect(captureRect", "sourceRect.y + Math.round(Math.max(0, sourceTopCss)", "getChatGPTCaptureLayout(captureRect)", "chatgpt-sidebar-preserved-once", "const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : 0", "jump.*latest"]) {
   if (!captureSource.includes(marker)) throw new Error(`ChatGPT repeat-UI filtering missing: ${marker}`);
 }
 const chatGPTCrop = vm.runInNewContext(`${captureSource}\nmapCaptureRectToPixels({left:260,top:50,width:1400,height:780},3360,1680,1680,840)`, { chrome: { runtime: { onMessage: { addListener() {} } } } });
@@ -207,6 +260,16 @@ for (const name of ["popup.html", "popup.js", "popup.css", "README.md", "VALIDAT
 }
 
 (async () => {
+  const geometryBlock=captureSource.slice(captureSource.indexOf("        const documentClip ="),
+    captureSource.indexOf('        sendProgress(jobId, null, "", "", { event: "segment-capture-geometry"'));
+  for(const dpr of [1,1.5,2.625]){
+    let options;
+    const context={jobId:"geometry",windowId:1,segmentCaptureOptions:{format:"png"},i:1,
+      captureSegmentWithRetry:async(_j,_w,o)=>{options=o;return {dataUrl:"mock"};},
+      loadImage:async()=>({width:Math.round(1433*dpr),height:Math.round(700*dpr)})};
+    await vm.runInNewContext("(async()=>{"+geometryBlock+"})()",context);
+    if(options.clip || options.format!=="png") throw new Error("Full-page frames must retain native viewport capture");
+  }
   const dataUrl = await vm.runInContext(`captureVisibleTabCompat(1, {format: "png"})`, popupContext);
   if (dataUrl !== "data:image/png;base64,dGVzdA==") throw new Error("callback-based screenshot compatibility failed");
   if (!popupSource.includes('files: ["capture.js"]') || !popupSource.includes('type: "start-full-page-capture"')) {
@@ -278,7 +341,7 @@ for (const name of ["popup.html", "popup.js", "popup.css", "README.md", "VALIDAT
   }
   if (!captureSource.includes("let wheelFallbackAttempts = 0") ||
       !captureSource.includes("wheelFallbackAttempts < 6") ||
-      !captureSource.includes("const wheelDeltaY = Math.max(160, targetY - getScrollY())") ||
+      !captureSource.includes("const wheelDeltaY = getCaptureWheelCorrection") ||
       !captureSource.includes("currentPolicy.settledNearTarget")) {
     throw new Error("ChatGPT capture must retry the verified wheel target until measurable forward movement reaches the overlap tolerance");
   }
@@ -520,6 +583,27 @@ for (const name of ["popup.html", "popup.js", "popup.css", "README.md", "VALIDAT
   if (!zoomBegin?.ok || zoomBegin.zoomAdjusted || backgroundContext.chrome.tabs.zoom !== 1.75) {
     throw new Error("capture must preserve the user's 175% browser zoom");
   }
+  const zoomTail = await sendBackgroundMessage({ type: "capture-full-page-segment", jobId: "zoom-job",
+    options: { format: "png", clip: { x: 0, y: 5956.190685453869, width: 1425, height: 15.809314546131, scale: 1 } } });
+  const zoomTailCommand = backgroundContext.debuggerCommands.filter(item => item.method === "Page.captureScreenshot").at(-1);
+  if (!zoomTail.ok || zoomTailCommand.params.clip.scale !== 1 ||
+      zoomTailCommand.params.clip.y !== 5956.190685453869 * 1.75 ||
+      Math.round(zoomTailCommand.params.clip.width * 1.5 * zoomTailCommand.params.clip.scale) !== 3741 ||
+      Math.round(zoomTailCommand.params.clip.height * 1.5 * zoomTailCommand.params.clip.scale) !== 41 ||
+      backgroundContext.chrome.tabs.zoom !== 1.75) {
+    throw new Error("175% tail clip must retain page coordinates and produce the logged 3741x41 pixel output without changing tab zoom");
+  }
+  for (const zoom of [1,1.25,1.75,2]) {
+    backgroundContext.chrome.tabs.zoom=zoom;
+    const id="clip-"+zoom;
+    await sendBackgroundMessage({type:"begin-full-page-capture-session",jobId:id});
+    await sendBackgroundMessage({type:"capture-full-page-segment",jobId:id,options:{format:"png",clip:{x:0,y:379,width:1200,height:542,scale:1}}});
+    const c=backgroundContext.debuggerCommands.filter(x=>x.method==="Page.captureScreenshot").at(-1).params.clip;
+    if(c.y!==379*zoom || c.width!==1200*zoom || c.height!==542*zoom || c.scale!==1)
+      throw new Error("clip origin and extent must use the same zoom conversion");
+    await sendBackgroundMessage({type:"end-full-page-capture-session",jobId:id});
+  }
+  backgroundContext.chrome.tabs.zoom=1.75;
   const zoomEnd = await sendBackgroundMessage({ type: "end-full-page-capture-session", jobId: "zoom-job" });
   if (!zoomEnd?.ok || backgroundContext.chrome.tabs.zoom !== 1.75) {
     throw new Error("capture must leave the user's 175% browser zoom unchanged");
@@ -676,7 +760,7 @@ if (!speedOutcomes.stableInner || speedOutcomes.shortPage || speedOutcomes.noObs
 if (!captureSource.includes("const mutationRoots = [...new Set([body, activeScroller?.ownerDocument?.body].filter(Boolean))]")) {
   throw new Error("fast stride must observe both the page and active iframe body for content mutations");
 }
-console.log("Smoke tests passed: v2.5.51 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
+console.log("Smoke tests passed: v2.5.63 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;
