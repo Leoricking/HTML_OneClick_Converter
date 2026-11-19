@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-if (manifest.version !== "2.5.63") throw new Error("manifest version must be 2.5.63");
+if (manifest.version !== "2.5.65") throw new Error("manifest version must be 2.5.65");
 for (const permission of ["activeTab", "scripting", "downloads", "storage", "pageCapture", "clipboardWrite", "identity", "debugger"]) {
   if (!manifest.permissions.includes(permission)) throw new Error(`missing permission: ${permission}`);
 }
@@ -102,7 +102,7 @@ for (const marker of ["page-inventory", "wheel-preflight", "selected-scroller-ve
 for (const marker of ["function isReverseCaptureScroller", "function getCaptureLogicalScrollY", "function getCapturePhysicalScrollY", "scroll-model-detected", "reverse-negative-scrollTop"]) {
   if (!captureSource.includes(marker)) throw new Error(`reverse-scroll handling missing: ${marker}`);
 }
-for (const marker of ["chatGPTContentCapture", "event: \"chatgpt-ui-filter\"", "textarea,[contenteditable]:not([contenteditable='false'])", "document.querySelectorAll(\"form,[data-testid*='composer'],[data-testid*='prompt']\")", "mapNativeCaptureRect(captureRect", "sourceRect.y + Math.round(Math.max(0, sourceTopCss)", "getChatGPTCaptureLayout(captureRect)", "chatgpt-sidebar-preserved-once", "const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : 0", "jump.*latest"]) {
+for (const marker of ["chatGPTContentCapture", "event: \"chatgpt-ui-filter\"", "textarea,[contenteditable]:not([contenteditable='false'])", "document.querySelectorAll(\"form,[data-testid*='composer'],[data-testid*='prompt']\")", "mapNativeCaptureRect(captureRect", "sourceRect.y + Math.round(Math.max(0, sourceTopCss)", "getChatGPTCaptureLayout(captureRect)", "chatgpt-sidebar-preserved-once", "const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : mediaRailWidth", "jump.*latest"]) {
   if (!captureSource.includes(marker)) throw new Error(`ChatGPT repeat-UI filtering missing: ${marker}`);
 }
 const chatGPTCrop = vm.runInNewContext(`${captureSource}\nmapCaptureRectToPixels({left:260,top:50,width:1400,height:780},3360,1680,1680,840)`, { chrome: { runtime: { onMessage: { addListener() {} } } } });
@@ -760,7 +760,7 @@ if (!speedOutcomes.stableInner || speedOutcomes.shortPage || speedOutcomes.noObs
 if (!captureSource.includes("const mutationRoots = [...new Set([body, activeScroller?.ownerDocument?.body].filter(Boolean))]")) {
   throw new Error("fast stride must observe both the page and active iframe body for content mutations");
 }
-console.log("Smoke tests passed: v2.5.63 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
+console.log("Smoke tests passed: v2.5.65 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

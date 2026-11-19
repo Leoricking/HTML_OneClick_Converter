@@ -128,6 +128,43 @@ function mapNativeCaptureRect(rect, imageWidth, imageHeight, viewportWidth, bott
     height:Math.max(0,Math.min(imageHeight-y-Math.ceil(bottomGutterCss*scale),Math.round(rect.height*scale))),scaleX:scale,scaleY:scale};
 }
 
+function getCaptureScrollProbePoint(scroller, doc, viewportWidth, viewportHeight) {
+  const rect = scroller.getBoundingClientRect();
+  const left = Math.max(0, rect.left), right = Math.min(viewportWidth, rect.right);
+  const top = Math.max(0, rect.top), bottom = Math.min(viewportHeight, rect.bottom);
+  for (const fx of [0.5, 0.3, 0.15, 0.8]) {
+    for (const fy of [0.45, 0.65, 0.25]) {
+      const x = Math.round(left + (right - left) * fx);
+      const y = Math.round(top + (bottom - top) * fy);
+      for (let node = doc.elementFromPoint(x, y); node; node = node.parentElement) {
+        if (node === scroller) return { x, y };
+        const style = doc.defaultView.getComputedStyle(node);
+        if (/(auto|scroll|overlay)/.test(style.overflowY) && node.scrollHeight - node.clientHeight > 32) break;
+      }
+    }
+  }
+  // Retain the existing trusted-wheel discovery for transformed SPA shells.
+  return { x: Math.round(viewportWidth * 0.68), y: Math.round(viewportHeight * 0.45) };
+}
+
+function getLinkedInMediaRail(hostname, scroller, contentRect, doc, viewportWidth, viewportHeight) {
+  if (!/(^|\.)linkedin\.com$/i.test(hostname) || !scroller || contentRect.left < viewportWidth * 0.25) return null;
+  const scope = scroller.closest?.('[role="dialog"]') || doc;
+  for (const element of scope.querySelectorAll('img')) {
+    if (scroller.contains(element) || element.complete === false) continue;
+    const style = doc.defaultView.getComputedStyle(element);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || 1) === 0) continue;
+    const rect = element.getBoundingClientRect();
+    const width = Math.min(contentRect.left, rect.right) - Math.max(0, rect.left);
+    const height = Math.min(viewportHeight, rect.bottom) - Math.max(0, rect.top);
+    if (width >= Math.max(180, viewportWidth * 0.2) && height >= Math.max(180, viewportHeight * 0.3) &&
+        rect.right <= contentRect.left + 8) {
+      return {left:0, top:0, width:contentRect.left, height:viewportHeight};
+    }
+  }
+  return null;
+}
+
 function getChatGPTCaptureLayout(contentRect) {
   const sidebarWidth = Math.max(0, contentRect.left);
   const contentWidth = Math.max(1, contentRect.width);
@@ -678,8 +715,11 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // is owned by another node. Verify every selected element with a real
       // browser wheel event before sizing or stitching the output.
       if (activeScroller) {
-        const probeX = Math.min(viewportWidth - 1, Math.max(0, Math.round(viewportWidth * 0.68)));
-        const probeY = Math.min(viewportHeight - 1, Math.max(0, Math.round(viewportHeight * 0.45)));
+        const probePoint = activeScroller.ownerDocument === document
+          ? getCaptureScrollProbePoint(activeScroller, document, viewportWidth, viewportHeight)
+          : { x: Math.round(viewportWidth * 0.68), y: Math.round(viewportHeight * 0.45) };
+        const probeX = probePoint.x;
+        const probeY = probePoint.y;
         const pointCandidates = [];
         for (let node = document.elementFromPoint(probeX, probeY); node && node !== body; node = node.parentElement) {
           if (!isCaptureResizeSensor(node) && node.scrollHeight - node.clientHeight > 32) pointCandidates.push(node);
@@ -728,15 +768,15 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       const chatGPTContentCapture = Boolean(activeScroller && /(^|\.)chatgpt\.com$/i.test(location.hostname));
       const iframeContentCapture = Boolean(activeScroller && activeScroller.ownerDocument !== document &&
         activeScroller.ownerDocument?.defaultView?.frameElement);
-      const scrollerRect = (chatGPTContentCapture || iframeContentCapture)
+      const scrollerRect = activeScroller
         ? getCaptureElementRectInTopViewport(activeScroller, window) : null;
-      const captureRect = (chatGPTContentCapture || iframeContentCapture) ? {
+      const captureRect = activeScroller ? {
         left: Math.max(0, scrollerRect.left),
         top: Math.max(0, scrollerRect.top),
         width: Math.max(1, Math.min(viewportWidth, scrollerRect.right) - Math.max(0, scrollerRect.left)),
         height: Math.max(1, Math.min(viewportHeight, scrollerRect.bottom) - Math.max(0, scrollerRect.top))
       } : { left: 0, top: 0, width: viewportWidth, height: viewportHeight };
-      const captureViewportHeight = (chatGPTContentCapture || iframeContentCapture)
+      const captureViewportHeight = activeScroller
         ? Math.min(activeScroller.clientHeight, captureRect.height)
         : viewportHeight;
       // Preserve the visible left rail once at the top of the finished image.
@@ -745,9 +785,9 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // content-only crop lose the user's left-column context.
       const chatGPTLayout = chatGPTContentCapture
         ? getChatGPTCaptureLayout(captureRect)
-        : { sidebarWidth: 0, contentWidth: captureRect.width, outputWidth: iframeContentCapture ? captureRect.width : activeScroller ? viewportWidth : pageWidth };
+        : { sidebarWidth: 0, contentWidth: captureRect.width, outputWidth: activeScroller ? captureRect.width : pageWidth };
       const chatGPTSidebarWidth = chatGPTLayout.sidebarWidth;
-      const width = chatGPTLayout.outputWidth;
+      let width = chatGPTLayout.outputWidth;
       let height = activeScroller ? captureViewportHeight + scrollRange : pageHeight;
       scrollerOriginal = activeScroller ? {
         x: activeScroller.scrollLeft,
@@ -765,6 +805,16 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           rect.width > 1 && rect.height > 1 && rect.right > 0 && rect.bottom > 0 &&
           rect.left < viewportWidth && rect.top < viewportHeight;
       };
+
+      const mediaRail = getLinkedInMediaRail(location.hostname, activeScroller, captureRect,
+        document, viewportWidth, viewportHeight);
+      const mediaRailWidth = mediaRail?.width || 0;
+      if (mediaRail) {
+        width = mediaRailWidth + captureRect.width;
+        height = Math.max(height, mediaRail.height);
+        sendProgress(jobId, null, "", "", {event:"linkedin-media-layout", mediaRail,
+          contentRect:captureRect, outputWidth:width, placement:"left-once"});
+      }
 
       // Snapshot compact fixed controls and wide sticky top headers. They
       // belong in the first tile, but repeated overlays obscure page content
@@ -1314,7 +1364,15 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           sendProgress(jobId, null, "", "", { event: "chatgpt-sidebar-preserved-once",
             width: chatGPTSidebarWidth, height: railHeightCss });
         }
-        const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : 0;
+        if (mediaRail && i === 0) {
+          const rail = mapNativeCaptureRect(mediaRail, image.width, image.height, viewportWidth, bottomGutterCss);
+          const railHeightCss = rail.height / rail.scaleY;
+          drawAcrossParts(image, rail.x, rail.y, rail.width, rail.height,
+            0, 0, mediaRailWidth, railHeightCss, false);
+          sendProgress(jobId, null, "", "", {event:"linkedin-media-preserved-once",
+            width:mediaRailWidth, height:railHeightCss});
+        }
+        const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : mediaRailWidth;
         drawAcrossParts(image, sourcePixelLeft, sourcePixelTop, sourcePixelWidth, sourcePixelHeight,
           mainDestinationX, outputCoveredCss, chatGPTContentCapture ? chatGPTLayout.contentWidth : captureRect.width, drawCssHeight, true);
         outputCoveredCss += drawCssHeight;
@@ -1396,23 +1454,23 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       }
 
       const bottomGap = height - outputCoveredCss;
-      if (bottomGap > 2 && !activeScroller) {
-        tailSpacer = document.createElement("div");
+      if (bottomGap > 2 && !activeScrollerIsReversed) {
+        tailSpacer = (activeScroller?.ownerDocument || document).createElement("div");
         tailSpacer.setAttribute("aria-hidden", "true");
         tailSpacer.style.cssText = `display:block!important;position:relative!important;height:${viewportHeight}px!important;min-height:${viewportHeight}px!important;flex-shrink:0!important;pointer-events:none!important;`;
-        body.appendChild(tailSpacer);
+        (activeScroller || body).appendChild(tailSpacer);
         const tailY = await scrollToAndWait(outputCoveredCss);
         const tailCapture = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, "頁尾補擷取");
         const tailImage = await loadImage(tailCapture.dataUrl);
         const scale = tailImage.width / viewportWidth;
-        const sourceTop = Math.max(0, outputCoveredCss - tailY) * scale;
+        const sourceTop = (captureRect.top + Math.max(0, outputCoveredCss - tailY)) * scale;
         const sourceHeight = bottomGap * scale;
         if (sourceTop + sourceHeight > tailImage.height - Math.ceil(bottomGutterCss * scale) + 1) {
           tailImage.close?.();
           throw new Error("頁尾原尺寸影格覆蓋不足，已停止下載，請複製診斷 Log。");
         }
-        drawAcrossParts(tailImage, 0, sourceTop, tailImage.width, sourceHeight,
-          0, outputCoveredCss, viewportWidth, bottomGap, true);
+        drawAcrossParts(tailImage, captureRect.left * scale, sourceTop, captureRect.width * scale, sourceHeight,
+          chatGPTContentCapture ? chatGPTSidebarWidth : mediaRailWidth, outputCoveredCss, captureRect.width, bottomGap, true);
         tailImage.close?.();
         outputCoveredCss += bottomGap;
         tailSpacer.remove(); tailSpacer = null;

@@ -5,3 +5,7 @@ Opera rendered output is not end-to-end verified.
 v2.5.63: bottom-scrollbar pixel exclusion and overlap coverage regression passed. No end-to-end Opera image validation performed.
 
 v2.5.63: banner exclusion during side-rail masking and final compositing tested. Opera final image not verified.
+
+v2.5.64: LinkedIn logged scroll-probe routing and 175% inset-frame tail geometry regression. Live Opera not verified.
+
+v2.5.65: LinkedIn media rail classification and first-frame-only composition tested at native scale; other-site behavior unchanged. Live Opera image validation not performed.
