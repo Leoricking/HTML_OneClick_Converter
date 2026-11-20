@@ -17,7 +17,7 @@ assert(crop.height/crop.scaleY<679,'short physical frames must not be stretched'
 // Execute the real tail branch with the dimensions reported in the log.
 const block=src.slice(src.indexOf('      const bottomGap = height - outputCoveredCss;'),src.indexOf('      if (outputCoveredCss < height - 2)'));
 let appended=false,removed=false,draw;
-Object.assign(c,{height:2694,outputCoveredCss:2677.6429683476417,activeScrollerIsReversed:false,
+Object.assign(c,{height:2694,outputCoveredCss:2677.6429683476417,activeScrollerIsReversed:false,scrollbarPaint:{refresh(){}},
  activeScroller:{appendChild(){appended=true}},document:{createElement(){return {setAttribute(){},style:{},remove(){removed=true}}}},
  viewportHeight:731,viewportWidth:1433,body:{},tailSpacer:null,jobId:'test',windowId:1,segmentCaptureOptions:{format:'png'},
  scrollToAndWait:async y=>y,captureSegmentWithRetry:async()=>({dataUrl:'test'}),loadImage:async()=>({width:3762,height:1877}),

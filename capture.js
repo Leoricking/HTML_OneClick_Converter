@@ -361,6 +361,48 @@ function getAccessibleCaptureDocuments(documentObject) {
   return documents;
 }
 
+function suppressCaptureScrollbarPaint(documentObject) {
+  // Hide paint only. scrollbar-width:none / display:none would release the
+  // gutter and change text wrapping, scroll ranges and stitching coordinates.
+  const css = `
+    *::-webkit-scrollbar,
+    *::-webkit-scrollbar-thumb,
+    *::-webkit-scrollbar-track,
+    *::-webkit-scrollbar-track-piece,
+    *::-webkit-scrollbar-button,
+    *::-webkit-scrollbar-corner,
+    *::-webkit-resizer {
+      visibility: hidden !important;
+      background-color: transparent !important;
+      background-image: none !important;
+      border-color: transparent !important;
+      outline-color: transparent !important;
+      box-shadow: none !important;
+    }
+  `;
+  const installedRoots = new WeakSet();
+  const styles = [];
+  const visit = (root) => {
+    if (!installedRoots.has(root)) {
+      const doc = root.ownerDocument || root;
+      const style = doc.createElement('style');
+      style.textContent = css;
+      (root.head || root.documentElement || root).appendChild(style);
+      installedRoots.add(root);
+      styles.push(style);
+    }
+    for (const node of root.querySelectorAll('*')) {
+      if (node.shadowRoot) visit(node.shadowRoot);
+    }
+  };
+  const refresh = () => {
+    for (const doc of getAccessibleCaptureDocuments(documentObject)) visit(doc);
+  };
+  try { refresh(); }
+  catch (error) { for (const style of styles) style.remove(); throw error; }
+  return { refresh, restore() { for (const style of styles) style.remove(); } };
+}
+
 function getCaptureElementStyle(element) {
   const view = element?.ownerDocument?.defaultView || globalThis;
   return typeof view.getComputedStyle === "function" ? view.getComputedStyle(element) : globalThis.getComputedStyle(element);
@@ -579,6 +621,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     let debuggerSessionStarted = false;
     let bottomClampPx = 0;
     let tailSpacer = null;
+    let scrollbarPaint = null;
     let scrollProbeDiagnostics = "尚未執行滾輪驗證";
     let captureScrollInputPoint = null;
     const resizeSensorHitTestOriginals = [];
@@ -586,6 +629,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       const debuggerStart = await chrome.runtime.sendMessage({ type: "begin-full-page-capture-session", jobId });
       if (!debuggerStart?.ok) throw new Error(debuggerStart?.message || "無法啟用來源分頁背景截圖。");
       debuggerSessionStarted = true;
+      scrollbarPaint = suppressCaptureScrollbarPaint(document);
       const backgroundMode = debuggerStart.mode || "debugger";
       const modeNotice = backgroundMode === "visible"
         ? "瀏覽器不允許背景連接此分頁；截圖會暫停等待原網頁，切回後自動續跑。"
@@ -1303,6 +1347,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
             }) });
         }
         const documentClip = null;
+        scrollbarPaint.refresh();
         const captured = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, `第 ${i + 1} 段`);
         const image = await loadImage(captured.dataUrl);
         sendProgress(jobId, null, "", "", { event: "segment-capture-geometry",
@@ -1460,6 +1505,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         tailSpacer.style.cssText = `display:block!important;position:relative!important;height:${viewportHeight}px!important;min-height:${viewportHeight}px!important;flex-shrink:0!important;pointer-events:none!important;`;
         (activeScroller || body).appendChild(tailSpacer);
         const tailY = await scrollToAndWait(outputCoveredCss);
+        scrollbarPaint.refresh();
         const tailCapture = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, "頁尾補擷取");
         const tailImage = await loadImage(tailCapture.dataUrl);
         const scale = tailImage.width / viewportWidth;
@@ -1500,6 +1546,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           }
           if (persistentSidePanelRegions.some((panel) => panel.scroller)) await sleep(200);
           await sleep(fastStaticStride ? 110 : 260);
+          scrollbarPaint.refresh();
           const captured = await captureSegmentWithRetry(jobId, windowId,
             segmentCaptureOptions, `側欄第 ${index + 1} 段`);
           const image = await loadImage(captured.dataUrl);
@@ -1582,6 +1629,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       sendProgress(jobId, { done: canvases.length, total: canvases.length, message: "下載完成" },
         `完整網頁 ${imageOptions.label} 已自動下載${canvases.length > 1 ? ` ${canvases.length} 張分段圖片` : ""}，共拼接 ${uniqueSteps.length} 段。`, "ok");
     } finally {
+      scrollbarPaint?.restore();
       tailSpacer?.remove();
       for (const panel of persistentSidePanelRegions) {
         if (!panel.scroller) continue;
