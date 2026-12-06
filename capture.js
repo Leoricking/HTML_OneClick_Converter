@@ -147,8 +147,16 @@ function getCaptureScrollProbePoint(scroller, doc, viewportWidth, viewportHeight
   return { x: Math.round(viewportWidth * 0.68), y: Math.round(viewportHeight * 0.45) };
 }
 
+function isFacebookPhotoCapture(doc, scroller) {
+  const location = doc.location || doc.defaultView?.location;
+  if (!/(^|\.)facebook\.com$/i.test(location?.hostname || '')) return false;
+  return /^\/(?:photo(?:\.php)?|photos)(?:\/|$)/i.test(location.pathname || '') ||
+    Boolean(scroller?.closest?.('[role="dialog"]'));
+}
+
 function getLinkedInMediaRail(hostname, scroller, contentRect, doc, viewportWidth, viewportHeight) {
-  if (!/(^|\.)linkedin\.com$/i.test(hostname) || !scroller || contentRect.left < viewportWidth * 0.25) return null;
+  const supported = /(^|\.)linkedin\.com$/i.test(hostname) || isFacebookPhotoCapture(doc, scroller);
+  if (!supported || !scroller || contentRect.left < viewportWidth * 0.25) return null;
   const scope = scroller.closest?.('[role="dialog"]') || doc;
   for (const element of scope.querySelectorAll('img')) {
     if (scroller.contains(element) || element.complete === false) continue;
@@ -525,13 +533,23 @@ function collectCaptureScrollCandidates(documentObject, viewportWidth, viewportH
       if (isCaptureResizeSensor(element)) continue;
       const style = getCaptureElementStyle(element);
       const range = element.scrollHeight - element.clientHeight;
-      if (range < 32 || element.clientHeight < viewportHeight * 0.3 || element.clientWidth < viewportWidth * 0.3) continue;
+      if (range < 32 || element.clientHeight < viewportHeight * 0.3) continue;
       const rect = getCaptureElementRectInTopViewport(element, documentObject.defaultView);
+      // A photo viewer uses most of the viewport for a static picture and
+      // only ~22% for the article. Admit that narrow column only when a large
+      // visible photo beside it proves this is the Facebook viewer layout.
+      const facebookPhotoPanel = isFacebookPhotoCapture(currentDocument, element) &&
+        /(auto|scroll|overlay)/.test(style.overflowY) && rect.left >= viewportWidth * 0.55 &&
+        element.clientWidth >= Math.min(240, viewportWidth * 0.15) &&
+        element.clientHeight >= viewportHeight * 0.4 &&
+        Boolean(getLinkedInMediaRail(currentDocument.location?.hostname || currentDocument.defaultView?.location?.hostname || '',
+          element, rect, currentDocument, viewportWidth, viewportHeight));
+      if (element.clientWidth < viewportWidth * 0.3 && !facebookPhotoPanel) continue;
       const visibleWidth = Math.max(0, Math.min(rect.right, viewportWidth) - Math.max(rect.left, 0));
       const visibleHeight = Math.max(0, Math.min(rect.bottom, viewportHeight) - Math.max(rect.top, 0));
-      if (visibleWidth < viewportWidth * 0.25 || visibleHeight < viewportHeight * 0.25) continue;
+      if ((visibleWidth < viewportWidth * 0.25 && !facebookPhotoPanel) || visibleHeight < viewportHeight * 0.25) continue;
       const visibleAreaRatio = visibleWidth * visibleHeight / (viewportWidth * viewportHeight);
-      candidates.push({ element, range, score: range * (0.5 + visibleAreaRatio) });
+      candidates.push({ element, range, score: range * (0.5 + visibleAreaRatio), facebookPhotoPanel });
     }
   }
   return candidates.sort((a, b) => b.score - a.score);
@@ -710,8 +728,12 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           sendProgress(jobId, null, "", "", { event: "window-scroll-preflight", diagnostic: scrollProbeDiagnostics,
             window: { scrollY: window.scrollY, range: windowRange }, selectedScroller: null });
         } else {
-        const probeX = Math.min(viewportWidth - 1, Math.max(0, Math.round(viewportWidth * 0.68)));
-        const probeY = Math.min(viewportHeight - 1, Math.max(0, Math.round(viewportHeight * 0.45)));
+        const fallbackPhotoPanel = scrollCandidates.find(candidate => candidate.facebookPhotoPanel)?.element;
+        const fallbackPoint = fallbackPhotoPanel
+          ? getCaptureScrollProbePoint(fallbackPhotoPanel, document, viewportWidth, viewportHeight)
+          : { x: Math.round(viewportWidth * 0.68), y: Math.round(viewportHeight * 0.45) };
+        const probeX = Math.min(viewportWidth - 1, Math.max(0, fallbackPoint.x));
+        const probeY = Math.min(viewportHeight - 1, Math.max(0, fallbackPoint.y));
         const pointCandidates = [];
         for (let node = document.elementFromPoint(probeX, probeY); node && node !== body; node = node.parentElement) {
           if (!isCaptureResizeSensor(node) && node.scrollHeight - node.clientHeight > 32) pointCandidates.push(node);
@@ -740,7 +762,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           // updating only windowRange creates a viewport-height "full page".
           pageHeight = getCaptureDocumentHeight(root, body);
           windowRange = Math.max(0, pageHeight - viewportHeight);
-        } else if (windowRange > 32 && wheelProbe.attempted && !wheelProbe.moved) {
+        } else if ((windowRange > 32 || fallbackPhotoPanel) && wheelProbe.attempted && !wheelProbe.moved) {
           throw new Error(`找不到可驗證的頁面捲動來源；${scrollProbeDiagnostics}；候選數=${wheelCandidates.length}。為避免下載不完整圖片，已停止。`);
         } else if (resizeSensorHitTestOriginals.length && hit?.tagName === "IFRAME" && !wheelProbe.moved) {
           sendProgress(jobId, null, "", "", { event: "resize-sensor-iframe-hit-unresolved",
@@ -856,7 +878,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       if (mediaRail) {
         width = mediaRailWidth + captureRect.width;
         height = Math.max(height, mediaRail.height);
-        sendProgress(jobId, null, "", "", {event:"linkedin-media-layout", mediaRail,
+        sendProgress(jobId, null, "", "", {event:"media-viewer-layout", mediaRail,
           contentRect:captureRect, outputWidth:width, placement:"left-once"});
       }
 
@@ -1414,7 +1436,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           const railHeightCss = rail.height / rail.scaleY;
           drawAcrossParts(image, rail.x, rail.y, rail.width, rail.height,
             0, 0, mediaRailWidth, railHeightCss, false);
-          sendProgress(jobId, null, "", "", {event:"linkedin-media-preserved-once",
+          sendProgress(jobId, null, "", "", {event:"media-viewer-preserved-once",
             width:mediaRailWidth, height:railHeightCss});
         }
         const mainDestinationX = chatGPTContentCapture ? chatGPTSidebarWidth : mediaRailWidth;

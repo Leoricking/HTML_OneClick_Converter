@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-if (manifest.version !== "2.5.66") throw new Error("manifest version must be 2.5.66");
+if (manifest.version !== "2.5.67") throw new Error("manifest version must be 2.5.67");
 for (const permission of ["activeTab", "scripting", "downloads", "storage", "pageCapture", "clipboardWrite", "identity", "debugger"]) {
   if (!manifest.permissions.includes(permission)) throw new Error(`missing permission: ${permission}`);
 }
@@ -760,7 +760,7 @@ if (!speedOutcomes.stableInner || speedOutcomes.shortPage || speedOutcomes.noObs
 if (!captureSource.includes("const mutationRoots = [...new Set([body, activeScroller?.ownerDocument?.body].filter(Boolean))]")) {
   throw new Error("fast stride must observe both the page and active iframe body for content mutations");
 }
-console.log("Smoke tests passed: v2.5.66 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
+console.log("Smoke tests passed: v2.5.67 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

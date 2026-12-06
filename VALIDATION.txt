@@ -11,3 +11,5 @@ v2.5.64: LinkedIn logged scroll-probe routing and 175% inset-frame tail geometry
 v2.5.65: LinkedIn media rail classification and first-frame-only composition tested at native scale; other-site behavior unchanged. Live Opera image validation not performed.
 
 v2.5.66: scrollbar paint-only suppression, dynamic nodes/roots, teardown and capture regression tested. Chromium launch blocked by environment socket policy; Opera final image not verified.
+
+v2.5.67: Facebook photo-viewer narrow-column candidate, scroll probe positioning, restoration, media layout and full row coverage fixture tested. Live signed-in Facebook / Opera not verified.
