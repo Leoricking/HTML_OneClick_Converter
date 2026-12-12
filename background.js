@@ -55,6 +55,11 @@ async function endFullPageDebuggerSession(jobId, tabId) {
   const session = fullPageDebuggerSessions.get(jobId);
   if (!session || (Number.isInteger(tabId) && session.tabId !== tabId)) return { ok: true };
   fullPageDebuggerSessions.delete(jobId);
+  if(session.sourceFrame){
+    try{await chrome.scripting.executeScript({target:{tabId:session.tabId,frameIds:[session.sourceFrame.ownerFrameId||0]},func:token=>{
+      if(globalThis.__htmlConverterPickedFrame?.token===token)delete globalThis.__htmlConverterPickedFrame;
+    },args:[session.sourceFrame.token]});}catch{}
+  }
   try { if (session.mode === "debugger") await chrome.debugger.detach(session.target); } catch (error) {
     console.warn("Could not detach screenshot debugger session:", error);
   }
@@ -306,7 +311,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       }
       try {
-        const result = await chrome.tabs.sendMessage(saved.tabId, { type: message.type, jobId: saved.jobId });
+        const result = await chrome.tabs.sendMessage(saved.tabId, { type: message.type, jobId: saved.jobId }, {frameId:saved.frameId || 0});
         return { ...result, state: result?.state ? { ...result.state, tabId: saved.tabId } : { running: false } };
       } catch (error) {
         if (message.type === "cancel-full-page-capture") throw error;
@@ -317,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "full-page-capture-progress") {
     const state = message.captureState && sender.tab?.id
-      ? { ...message.captureState, tabId: sender.tab.id } : null;
+      ? { ...message.captureState, tabId: sender.tab.id, frameId:sender.frameId || 0 } : null;
     const stateChanged = state && JSON.stringify(state) !== JSON.stringify(latestFullPageCaptureState);
     if (state) latestFullPageCaptureState = state;
     captureDiagnosticWriteQueue = captureDiagnosticWriteQueue.then(async () => {
@@ -359,7 +364,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       assertCaptureNotCancelled(message.jobId);
       if (!sender.tab?.id) throw new Error("找不到來源分頁，無法啟用背景截圖。");
       if (!Number.isInteger(sender.tab.windowId)) throw new Error("找不到來源分頁視窗，無法啟用截圖。");
-      return beginFullPageDebuggerSession(sender.tab.id, sender.tab.windowId, message.jobId);
+      if(message.sourceFrame){
+        if(sender.frameId!==message.sourceFrame.frameId)throw Error('內嵌視窗來源不符。');
+        await readCaptureFrameViewport(sender.tab.id,message.sourceFrame);
+      }
+      const result=await beginFullPageDebuggerSession(sender.tab.id, sender.tab.windowId, message.jobId);
+      if(message.sourceFrame){
+        fullPageDebuggerSessions.get(message.jobId).sourceFrame=message.sourceFrame;
+        watchFrameCapture(message.jobId,sender.tab.id,sender.frameId);
+      }
+      return result;
     }
     if (message.type === "end-full-page-capture-session") {
       return endFullPageDebuggerSession(message.jobId, sender.tab?.id);
@@ -367,13 +381,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "capture-full-page-segment") {
       assertCaptureNotCancelled(message.jobId);
       if (!sender.tab?.id || !Number.isInteger(sender.tab.windowId)) throw new Error("找不到完整頁面截圖的來源分頁。");
-      const captured = await captureTabViewport(sender.tab.id, message.options || { format: "png" }, message.jobId);
+      const sourceFrame=fullPageDebuggerSessions.get(message.jobId)?.sourceFrame;
+      if(sourceFrame&&sender.frameId!==sourceFrame.frameId)throw Error('截圖工作與內嵌視窗來源不符。');
+      const beforeRect=sourceFrame?await readCaptureFrameViewport(sender.tab.id,sourceFrame):null;
+      let captured = await captureTabViewport(sender.tab.id, message.options || { format: "png" }, message.jobId);
+      if(sourceFrame)captured=await cropCaptureFrame(captured,sender.tab.id,sourceFrame,beforeRect);
       return { ok: true, ...captured };
     }
     if (message.type === "scroll-capture-by-wheel") {
       assertCaptureNotCancelled(message.jobId);
       if (!sender.tab?.id) throw new Error("找不到完整頁面截圖的來源分頁。");
-      return dispatchCaptureWheel(message.jobId, sender.tab.id, message.x, message.y, message.deltaY);
+      const sourceFrame=fullPageDebuggerSessions.get(message.jobId)?.sourceFrame;
+      if(sourceFrame&&sender.frameId!==sourceFrame.frameId)throw Error('捲動工作與內嵌視窗來源不符。');
+      const rect=sourceFrame?await readCaptureFrameViewport(sender.tab.id,sourceFrame):{left:0,top:0};
+      return dispatchCaptureWheel(message.jobId, sender.tab.id, message.x+rect.left, message.y+rect.top, message.deltaY);
     }
     if (message.type === "begin-full-page-download") {
       if (!sender.tab?.id || !message.jobId || typeof message.filename !== "string") throw new Error("長圖下載工作資訊不完整。");
@@ -452,3 +473,14 @@ chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
   })().then(sendResponse).catch(error=>sendResponse({ok:false,message:error.message}));
   return true;
 });
+
+chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
+  if(message?.type!=='start-picked-scroll-capture')return false;
+  if(!sender.tab?.id||typeof message.pickToken!=='string'){sendResponse({ok:false,message:'指定捲動區資訊不完整。'});return false;}
+  chrome.tabs.sendMessage(sender.tab.id,{type:'start-full-page-capture',jobId:message.jobId,windowId:sender.tab.windowId,
+    title:sender.tab.title,imageOptions:message.imageOptions,pickToken:message.pickToken},{frameId:sender.frameId || 0})
+    .then(sendResponse).catch(error=>sendResponse({ok:false,message:error.message}));
+  return true;
+});
+
+importScripts("frame-capture.js");

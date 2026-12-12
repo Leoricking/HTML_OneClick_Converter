@@ -6,7 +6,7 @@ const root = path.resolve(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
 
 const manifest = JSON.parse(read("manifest.json"));
-if (manifest.version !== "2.5.71") throw new Error("manifest version must be 2.5.71");
+if (manifest.version !== "2.5.75") throw new Error("manifest version must be 2.5.75");
 for (const permission of ["activeTab", "scripting", "downloads", "storage", "pageCapture", "clipboardWrite", "identity", "debugger"]) {
   if (!manifest.permissions.includes(permission)) throw new Error(`missing permission: ${permission}`);
 }
@@ -169,6 +169,7 @@ const popupContext = {
     runtime: { lastError: null, onMessage: { addListener() {} } },
     identity: { getRedirectURL: () => "https://test.chromiumapp.org/microsoft", launchWebAuthFlow: async () => "" }
   },
+  setInterval: () => 0,
   setTimeout,
   clearTimeout
 };
@@ -205,6 +206,7 @@ const backgroundContext = {
     getContext() { return { drawImage() {}, fillRect() {} }; }
     async convertToBlob(options) { this.types.push(options.type); return new Blob(["test-image"], { type: options.type }); }
   },
+  setInterval: () => 0,
   setTimeout,
   clearTimeout,
   chrome: {
@@ -246,7 +248,7 @@ const backgroundContext = {
 backgroundContext.downloadRequests = [];
 backgroundContext.debuggerCommands = [];
 vm.createContext(backgroundContext);
-const backgroundBundle = `${read("onenote.js")}\n${read("background.js").replace(/^importScripts\([^\n]+\);\s*/u, "")}`;
+const backgroundBundle = `${read("onenote.js")}\n${read("background.js").replace(/^importScripts\([^\n]+\);\s*/u, "").replace('importScripts("frame-capture.js");',read("frame-capture.js"))}`;
 vm.runInContext(backgroundBundle, backgroundContext, { filename: "background.bundle.js" });
 if (typeof messageListener !== "function") throw new Error("background message listener missing");
 
@@ -264,7 +266,7 @@ for (const name of ["popup.html", "popup.js", "popup.css", "README.md", "VALIDAT
     captureSource.indexOf('        sendProgress(jobId, null, "", "", { event: "segment-capture-geometry"'));
   for(const dpr of [1,1.5,2.625]){
     let options;
-    const context={scrollbarPaint:{refresh(){}},jobId:"geometry",windowId:1,segmentCaptureOptions:{format:"png"},i:1,
+    const context={modalScope:null,scrollbarPaint:{refresh(){}},jobId:"geometry",windowId:1,segmentCaptureOptions:{format:"png"},i:1,
       captureSegmentWithRetry:async(_j,_w,o)=>{options=o;return {dataUrl:"mock"};},
       loadImage:async()=>({width:Math.round(1433*dpr),height:Math.round(700*dpr)})};
     await vm.runInNewContext("(async()=>{"+geometryBlock+"})()",context);
@@ -489,7 +491,7 @@ for (const name of ["popup.html", "popup.js", "popup.css", "README.md", "VALIDAT
   if (!smoothDocumentProbe.moved || !smoothDocumentProbe.restored || !smoothDocumentProbe.styleRestored) {
     throw new Error("document scrolling with smooth !important behavior must be detected and restored without requiring a debugger wheel");
   }
-  if (!captureSource.includes("const windowScrollVerified = await probeCaptureWindowScroll(window, windowRange)") ||
+  if (!captureSource.includes("const windowScrollVerified = modalScope ? false : await probeCaptureWindowScroll(window, windowRange)") ||
       !captureSource.includes('event: "window-scroll-preflight"') ||
       !captureSource.includes("if (windowScrollVerified)")) {
     throw new Error("verified document scrolling must bypass debugger-only wheel preflight when the browser rejects debugger attachment");
@@ -760,7 +762,7 @@ if (!speedOutcomes.stableInner || speedOutcomes.shortPage || speedOutcomes.noObs
 if (!captureSource.includes("const mutationRoots = [...new Set([body, activeScroller?.ownerDocument?.body].filter(Boolean))]")) {
   throw new Error("fast stride must observe both the page and active iframe body for content mutations");
 }
-console.log("Smoke tests passed: v2.5.71 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
+console.log("Smoke tests passed: v2.5.75 sticky-header handling, v2.5.48 large-stride stitching, v2.5.47 dynamic-page stride, v2.5.44 stable-page speed path, v2.5.43 HackMD sensor fix, iframe scroll detection, and capture regressions");
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

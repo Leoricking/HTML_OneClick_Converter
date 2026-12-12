@@ -10,6 +10,7 @@ async function replay(grow=false) {
  let maxY=4683,frames=0,closed=0;
  const events=[],draws=[],root={scrollHeight:5385,clientHeight:732},body={scrollHeight:5415};
  const viewportWidth=1433,viewportHeight=732,dpr=2.625,captureRect={left:0,top:0,width:1425,height:732};
+ const modalScope=null;
  const activeScroller=null,activeScrollerIsReversed=false,captureViewportHeight=732,captureStepStride=512;
  const uniqueSteps=Array(11).fill(0),fastStaticStride=true,jobId='104-log',windowId=1;
  const imageOptions={label:'JPG'},segmentCaptureOptions={format:'png'},repeatedFixedUi=[],repeatedFixedUiOriginals=[];

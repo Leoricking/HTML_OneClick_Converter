@@ -71,7 +71,7 @@ function context2d(){return {font:'',measureText:s=>({width:Array.from(s).length
  const bg={console,crypto:crypto.webcrypto,importScripts(){},chrome:{debugger:{onDetach:{addListener(){}}},runtime:{onMessage:{addListener:f=>listeners.push(f)},getURL:p=>'chrome-extension://test/'+p},
   storage:{local:{get:async defaults=>({...defaults,...stored}),set:async values=>Object.assign(stored,values),remove:async keys=>{for(const k of typeof keys==='string'?[keys]:keys)delete stored[k];}}},tabs:{create:async o=>created.push(o)}}};
  vm.createContext(bg);vm.runInContext(read('background.js'),bg);
- const listener=listeners.at(-1),request=(snapshot,sender={tab:{id:1}})=>new Promise(resolve=>assert(listener({type:'open-dropdown-capture-preview',snapshot},sender,resolve)));
+ const listener=listeners[1],request=(snapshot,sender={tab:{id:1}})=>new Promise(resolve=>assert(listener({type:'open-dropdown-capture-preview',snapshot},sender,resolve)));
  for(let i=0;i<5;i++)assert((await request(snapshot)).ok);
  assert.strictEqual(stored['dropdown-capture-index'].length,4);assert.strictEqual(Object.keys(stored).filter(k=>k!=='dropdown-capture-index').length,4);
  assert(created.every(o=>o.url.startsWith('chrome-extension://test/dropdown.html#')));

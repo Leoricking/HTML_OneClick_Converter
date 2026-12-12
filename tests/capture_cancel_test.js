@@ -12,7 +12,7 @@ function content(send) {
  // Expose private production helpers only in the test VM.
  const pos=capture.lastIndexOf('})();');
  vm.runInContext(capture.slice(0,pos)+`globalThis.testAPI={sleep,captureSegmentWithRetry,transferImageForDownload,
-  setState(s){captureState=s;restoring=false;},getState(){return {...captureState};}};`+capture.slice(pos),ctx);
+  setControls(c){captureControls=c;},setState(s){captureState=s;restoring=false;},getState(){return {...captureState};}};`+capture.slice(pos),ctx);
  return {ctx,messages,style,scrolls,request(m){let reply;listener(m,{},r=>reply=r);return reply;}};
 }
 (async()=>{
@@ -59,6 +59,14 @@ function content(send) {
  assert(t.messages.some(m=>m.type==='abort-full-page-download'));
  assert(!t.messages.some(m=>m.type==='finish-full-page-download'));
  console.log('PASS: cancelled frame discarded; transfer aborts buffered image without initiating download');
+ let hidden=false;const visibility=[];
+ const painted=content(m=>{if(m.type==='capture-full-page-segment')assert(hidden,'cancel controls must be absent from captured frame');return {ok:true,dataUrl:'data:image/png;base64,AA=='};});
+ painted.ctx.testAPI.setState({jobId:'paint',running:true,cancelling:false});
+ painted.ctx.testAPI.setControls({hide(){hidden=true;visibility.push('hide');},show(){hidden=false;visibility.push('show');},update(){}});
+ await painted.ctx.testAPI.captureSegmentWithRetry('paint',1,{},'paint');
+ assert.deepStrictEqual(visibility,['hide','show']);assert(!hidden);
+ console.log('PASS: actual frame request hides source cancellation UI then restores it');
+
  // Full worker router: reopening popup resolves live source, cancellation clears buffers and blocks late work.
  let listener,downloads=0;const saved={},bgMessages=[];
  const b={console:{...console,error(){}},setTimeout,clearTimeout,importScripts(){},chrome:{
@@ -105,7 +113,7 @@ function content(send) {
  const popup=fs.readFileSync(path.join(root,'popup.js'),'utf8'),elements={};let queryResolve,cancelResolve;
  function el(id){return elements[id]||(elements[id]={id,disabled:false,textContent:'',hidden:false,
   classList:{toggle(_name,value){elements[id].hidden=value;}},addEventListener(_event,handler){this.click=handler;}});}
- const ui={$:el,setStatus(){},document:{querySelectorAll:()=>Object.values(elements)},chrome:{runtime:{sendMessage:m=>new Promise(r=>{if(m.type==='get-full-page-capture-state')queryResolve=r;else cancelResolve=r;})}}};
+ const ui={setInterval:()=>0,$:el,setStatus(){},document:{querySelectorAll:()=>Object.values(elements)},chrome:{runtime:{sendMessage:m=>new Promise(r=>{if(m.type==='get-full-page-capture-state')queryResolve=r;else cancelResolve=r;})}}};
  vm.createContext(ui);vm.runInContext(popup.slice(popup.indexOf('let activeCaptureState ='),popup.indexOf('function setStatus(')),ui);
  queryResolve({ok:true,state:{jobId:'reopen',running:true,cancelling:false}});await flush();
  assert(!el('cancel-capture').hidden);assert(!el('cancel-capture').disabled);

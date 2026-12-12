@@ -210,3 +210,5 @@ button small { display: block; margin-top: 2px; opacity: .72; font-size: 11px; }
   font: 10px/1.35 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 .capture-log-output.hidden { display: none; }
+
+#cancel-capture { position: sticky; top: 6px; z-index: 2; background: #b42318; color: #fff; border-color: #b42318; font-weight: 700; }

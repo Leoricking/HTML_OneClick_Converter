@@ -1,3 +1,136 @@
+function getCaptureDeepHit(doc,x,y) {
+  let hit=doc.elementFromPoint(x,y);
+  for(let i=0;i<12&&hit?.shadowRoot?.elementFromPoint;i++){
+    const next=hit.shadowRoot.elementFromPoint(x,y);if(!next||next===hit)break;hit=next;
+  }
+  return hit;
+}
+function getCaptureComposedParent(node){return node?.parentElement || node?.getRootNode?.()?.host || null;}
+function captureComposedContains(root,node){
+  for(let n=node;n;n=getCaptureComposedParent(n))if(n===root)return true;
+  return false;
+}
+function getCaptureForegroundDiagnostic(doc,view){
+  const nodes=[];let hit=getCaptureDeepHit(doc,view.innerWidth/2,view.innerHeight/2);
+  for(let n=hit;n&&nodes.length<16;n=getCaptureComposedParent(n)){
+    if(!n.getBoundingClientRect)break;
+    const r=n.getBoundingClientRect(),s=view.getComputedStyle(n);
+    nodes.push({tag:n.tagName,id:n.id||'',className:typeof n.className==='string'?n.className.slice(0,180):'',
+      role:n.getAttribute?.('role'),position:s.position,overflowY:s.overflowY,backgroundColor:s.backgroundColor,
+      clientHeight:n.clientHeight,scrollHeight:n.scrollHeight,rect:{left:r.left,top:r.top,width:r.width,height:r.height}});
+  }
+  const frames=[...doc.querySelectorAll('iframe')].map(frame=>{
+    let accessible=false;try{accessible=!!frame.contentDocument?.documentElement;}catch{}
+    const r=frame.getBoundingClientRect();return {accessible,rect:{left:r.left,top:r.top,width:r.width,height:r.height}};
+  });
+  return {event:'foreground-context',nodes,frames,openShadowRoots:collectCaptureUiNodes(doc).filter(n=>n.shadowRoot).length};
+}
+// Prefer the visible foreground dialog to a programmatically scrollable page behind it.
+function findCaptureModalScope(doc, view = doc.defaultView) {
+  const vw=view.innerWidth, vh=view.innerHeight;
+  if (isFacebookPhotoCapture(doc, null)) return null;
+  const visible=el=>{
+    const r=el.getBoundingClientRect(),s=view.getComputedStyle(el);
+    return el.isConnected!==false && s.display!=='none' && s.visibility!=='hidden' && Number(s.opacity||1)>0 &&
+      r.width>=Math.min(240,vw*.3) && r.height>=Math.min(160,vh*.3) && r.bottom>0 && r.right>0 && r.top<vh && r.left<vw;
+  };
+  const roots=[...doc.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"],[class*="modal"],[class*="Modal"],[class*="dialog"],[class*="Dialog"]')];
+  const center=getCaptureDeepHit(doc,vw*.5,vh*.5);
+  for(const node of collectCaptureUiNodes(doc)){
+    if(node.shadowRoot)roots.push(...node.shadowRoot.querySelectorAll('dialog[open],[role="dialog"],[aria-modal="true"],[class*="modal"],[class*="Modal"],[class*="dialog"],[class*="Dialog"]'));
+  }
+  let foregroundFrame=false;
+  if(center?.tagName==='IFRAME') for(let n=center;n&&n!==doc.body;n=getCaptureComposedParent(n)){if(view.getComputedStyle(n).position==='fixed'||n.getAttribute?.('aria-modal')==='true'||n.getAttribute?.('role')==='dialog')foregroundFrame=true;}
+  if(center?.tagName==='IFRAME' && foregroundFrame){
+    let inner;try{inner=center.contentDocument;}catch{}
+    if(!inner?.documentElement)throw new Error('目前前景內容位於跨來源 iframe，無法從此頁直接捲動。請將該視窗內容開啟成獨立分頁後再擷取。');
+  }
+  // A fixed full-screen flex/backdrop shell can contain a relative panel
+  // with generated classes and no role=dialog. Require backdrop hit evidence,
+  // so fixed SPA application shells are not treated as dialogs.
+  const chain=[];
+  for(let el=center;el&&el!==doc.body;el=getCaptureComposedParent(el))chain.push(el);
+  for(const el of chain){
+    const s=view.getComputedStyle(el),r=el.getBoundingClientRect();
+    if(s.position==='fixed' && r.width<vw*.95 && r.height<vh*1.05)roots.push(el);
+    if(r.width>=vw*.95 || r.height<vh*.4)continue;
+    for(let parent=getCaptureComposedParent(el);parent&&parent!==doc.body;parent=getCaptureComposedParent(parent)){
+      const ps=view.getComputedStyle(parent),pr=parent.getBoundingClientRect();
+      if(ps.position!=='fixed'||pr.width<vw*.9||pr.height<vh*.75)continue;
+      const y=Math.max(1,Math.min(vh-2,(r.top+r.bottom)/2));
+      const left=r.left>4?doc.elementFromPoint(r.left-3,y):null;
+      const right=r.right<vw-4?doc.elementFromPoint(r.right+3,y):null;
+      const backdropHit=hit=>{
+        if(hit===parent)return true;
+        if(!hit?.getBoundingClientRect||!captureComposedContains(parent,hit))return false;
+        const hr=hit.getBoundingClientRect(),hs=view.getComputedStyle(hit);
+        return hr.width>=vw*.9&&hr.height>=vh*.75&&/rgba\([^)]*,\s*0?\.\d+\s*\)/.test(String(hs.backgroundColor||''));
+      };
+      if(backdropHit(left)||backdropHit(right)){roots.push(el);break;}
+    }
+  }
+  const ranked=[...new Set(roots)].filter(visible).map(root=>{
+    const r=root.getBoundingClientRect(),x=Math.max(1,Math.min(vw-2,(Math.max(0,r.left)+Math.min(vw,r.right))/2)),
+      y=Math.max(1,Math.min(vh-2,(Math.max(0,r.top)+Math.min(vh,r.bottom))/2)),hit=getCaptureDeepHit(doc,x,y);
+    if(!hit||!captureComposedContains(root,hit))return null;
+    let fixed=false;for(let el=root;el&&el!==doc.body;el=getCaptureComposedParent(el)){if(/fixed/.test(view.getComputedStyle(el).position))fixed=true;}
+    const semantic=root.tagName==='DIALOG'||root.getAttribute('aria-modal')==='true'||root.getAttribute('role')==='dialog';
+    if(!fixed&&!semantic)return null;
+    const candidates=[root,...collectCaptureUiNodes(root)].filter(el=>{
+      const s=view.getComputedStyle(el),b=el.getBoundingClientRect();
+      return visible(el)&&/(auto|scroll|overlay)/.test(s.overflowY)&&el.scrollHeight-el.clientHeight>2&&
+        b.width>=Math.min(r.width*.5,vw*.2) && b.height>=Math.min(160,r.height*.35)&&!isCaptureResizeSensor(el);
+    }).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight);
+    const scroller=candidates[0]||root;
+    const scrollerRect=scroller.getBoundingClientRect();
+    if (getLinkedInMediaRail(doc.location?.hostname || view.location?.hostname || '', scroller,
+      {left:scrollerRect.left}, doc, vw, vh)) return null;
+    return {root,scroller,rect:r,area:r.width*r.height};
+  }).filter(Boolean).sort((a,b)=>a.area-b.area);
+  if (ranked.length) return ranked[0];
+  if (!isFacebookPhotoCapture(doc,null)) {
+    for (const node of chain) {
+      const css=view.getComputedStyle(node),r=node.getBoundingClientRect();
+      const alpha=String(css.backgroundColor||'').match(/rgba\([^,]+,[^,]+,[^,]+,\s*([.\d]+)\s*\)/);
+      if(css.position==='fixed'&&r.width>=vw*.9&&r.height>=vh*.75&&((alpha&&Number(alpha[1])>0&&Number(alpha[1])<1)||(Number(css.opacity)>0&&Number(css.opacity)<1)))
+        throw new Error('已偵測前景遮罩，但無法確認視窗捲動區。請改用「擷取指定捲動區」點選付款清單。');
+    }
+  }
+  return null;
+}
+function verifyCaptureModalScope(scope,doc,view=doc.defaultView){
+  if(!scope)return true;
+  const root=scope.root;doc=root.ownerDocument || doc;view=doc.defaultView || view;
+  const s=view.getComputedStyle(root),r=getCaptureElementLocalViewportRect(root);
+  if(root.isConnected===false||scope.scroller.isConnected===false||s.display==='none'||s.visibility==='hidden'||Number(s.opacity||1)===0)return false;
+  const x=Math.max(1,Math.min(view.innerWidth-2,(Math.max(0,r.left)+Math.min(view.innerWidth,r.right))/2));
+  const y=Math.max(1,Math.min(view.innerHeight-2,(Math.max(0,r.top)+Math.min(view.innerHeight,r.bottom))/2));
+  const hit=getCaptureDeepHit(doc,x,y);
+  if (!hit || !captureComposedContains(root,hit)) return false;
+  // A visible frame document may itself be covered in its parent page.
+  while (view.frameElement) {
+    const frame=view.frameElement,parentDoc=frame.ownerDocument,r=frame.getBoundingClientRect();
+    if (!captureComposedContains(frame,getCaptureDeepHit(parentDoc,(r.left+r.right)/2,(r.top+r.bottom)/2))) return false;
+    view=parentDoc.defaultView;
+  }
+  return true;
+}
+function createCaptureCancelControls(doc,onCancel){
+  if(!doc.createElement||!doc.documentElement?.appendChild)return null;
+  const host=doc.createElement('div');host.setAttribute('data-html-converter-capture-ui','true');
+  host.style.cssText='position:fixed!important;top:12px!important;right:12px!important;z-index:2147483647!important;';
+  const shadow=host.attachShadow({mode:'open'}),style=doc.createElement('style'),panel=doc.createElement('div'),label=doc.createElement('span'),button=doc.createElement('button');
+  style.textContent=':host{all:initial}div{display:flex;align-items:center;gap:10px;padding:10px;background:#fff;color:#152033;border:2px solid #335bff;border-radius:8px;box-shadow:0 2px 12px #0004;font:14px system-ui}button{font:inherit;background:#b42318;color:white;border:0;border-radius:5px;padding:8px 12px;cursor:pointer}button:disabled{opacity:.65}';
+  button.type='button';button.textContent='取消擷取';label.textContent='正在擷取…（Esc 可取消）';panel.append(label,button);shadow.append(style,panel);
+  button.addEventListener('click',onCancel);
+  const key=e=>{if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();onCancel();}};
+  const keyDocs=getAccessibleCaptureDocuments(doc);
+  for(const keyDoc of keyDocs)keyDoc.addEventListener('keydown',key,true);doc.documentElement.appendChild(host);
+  return {overlaps(rect){const r=host.getBoundingClientRect();return r.right>rect.left&&r.left<rect.left+rect.width&&r.bottom>rect.top&&r.top<rect.top+rect.height;},update(progress,cancelling){if(progress?.message)label.textContent=progress.message;button.disabled=!!cancelling;if(cancelling){button.textContent='正在取消…';label.textContent='正在還原網頁…';}},
+    hide(){host.style.setProperty('visibility','hidden','important');},show(){host.style.removeProperty('visibility');},
+    remove(){for(const keyDoc of keyDocs)keyDoc.removeEventListener('keydown',key,true);host.remove();}};
+}
+
 function evaluateCaptureScrollClamp(requestedY, maxY, actualY, bottomTolerance = 24, previousY = 0) {
   // Treat the request as a page-tail clamp only when it is just beyond the
   // current live maximum. This does not depend on the preflight estimate of
@@ -193,6 +326,7 @@ function getCapturePanelMask(panel, top, bottom, footerTop = Infinity) {
 function collectCaptureUiNodes(root) {
   const result = [];
   for (const node of root.querySelectorAll("*")) {
+    if (node.getAttribute?.("data-html-converter-capture-ui")) continue;
     result.push(node);
     if (node.shadowRoot) result.push(...collectCaptureUiNodes(node.shadowRoot));
   }
@@ -421,13 +555,21 @@ function getCaptureElementStyle(element) {
   return typeof view.getComputedStyle === "function" ? view.getComputedStyle(element) : globalThis.getComputedStyle(element);
 }
 
+function getCaptureElementLocalViewportRect(element) {
+  const doc=element.ownerDocument,view=doc?.defaultView;
+  if (element===doc?.scrollingElement && (view?.frameElement || (view===globalThis.window && globalThis.__htmlConverterFrameViewportCapture))) {
+    // Document roots move with scroll; capture the stationary iframe viewport.
+    return {left:0,top:0,right:view.innerWidth,bottom:view.innerHeight,width:view.innerWidth,height:view.innerHeight};
+  }
+  return element.getBoundingClientRect();
+}
 function getCaptureElementRectInTopViewport(element, topWindow = globalThis) {
-  let rect = element.getBoundingClientRect();
+  let rect = getCaptureElementLocalViewportRect(element);
   let view = element.ownerDocument?.defaultView;
   while (view && view !== topWindow && view.frameElement) {
     const frameRect = view.frameElement.getBoundingClientRect();
-    rect = { left: rect.left + frameRect.left, top: rect.top + frameRect.top,
-      right: rect.right + frameRect.left, bottom: rect.bottom + frameRect.top,
+    rect = { left: rect.left + frameRect.left + (view.frameElement.clientLeft || 0), top: rect.top + frameRect.top + (view.frameElement.clientTop || 0),
+      right: rect.right + frameRect.left + (view.frameElement.clientLeft || 0), bottom: rect.bottom + frameRect.top + (view.frameElement.clientTop || 0),
       width: rect.width, height: rect.height };
     view = view.parent;
   }
@@ -573,9 +715,18 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
 }
 
 (() => {
-  if (globalThis.__htmlConverterCaptureListener) return;
+  const CAPTURE_CODE_VERSION = "2.5.75";
+  if (globalThis.__htmlConverterCaptureListener) {
+    if (globalThis.__htmlConverterCaptureVersion === CAPTURE_CODE_VERSION) return;
+    if (globalThis.__htmlConverterCaptureRunning || !globalThis.__htmlConverterCaptureListenerCleanup)
+      throw new Error("網頁仍載入舊版截圖程式，請重新整理此網頁後再擷取。");
+    globalThis.__htmlConverterCaptureListenerCleanup();
+  }
   globalThis.__htmlConverterCaptureListener = true;
+  globalThis.__htmlConverterCaptureVersion = CAPTURE_CODE_VERSION;
 
+  let captureControls = null;
+  let captureControlCrop = null;
   let captureState = { jobId: "", running: false, cancelling: false };
   let restoring = false;
   let wakeCancellation = null;
@@ -597,6 +748,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
   };
   const sendProgress = (jobId, progress, status, statusType = "", details = null) => {
     if (captureState.cancelling && statusType !== "cancelled" && details?.event !== "capture-finished" && status !== "正在取消並還原網頁…") return;
+    captureControls?.update(progress, captureState.cancelling);
     const entry = {
       time: new Date().toISOString(),
       progress: progress?.message || "",
@@ -617,7 +769,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     }).catch(() => {});
   };
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const captureMessageListener = (message, _sender, sendResponse) => {
     if (message?.type === "get-full-page-capture-state") {
       sendResponse({ ok: true, state: { ...captureState } });
       return false;
@@ -638,11 +790,20 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       sendResponse({ ok: false, message: "目前已有一個完整頁面截圖正在執行。" });
       return false;
     }
-    captureState = { jobId: message.jobId, running: true, cancelling: false };
+    captureControlCrop = null;
+    captureState = { jobId: message.jobId, running: true, cancelling: false, codeVersion: CAPTURE_CODE_VERSION };
     restoring = false;
     globalThis.__htmlConverterCaptureRunning = true;
     sendProgress(message.jobId, { done: 0, total: 1, message: "準備擷取…" }, "正在啟動完整頁面截圖…");
-    sendResponse({ ok: true });
+    captureControls = createCaptureCancelControls(document, () => {
+      if (!captureState.running || captureState.cancelling) return;
+      captureState.cancelling = true;
+      wakeCancellation?.();
+      sendProgress(message.jobId, null, "正在取消並還原網頁…", "warning");
+      chrome.runtime.sendMessage({ type: "cancel-full-page-capture", jobId: message.jobId }).catch(() => {});
+    });
+    sendProgress(message.jobId, null, "", "", {event:"capture-code-version",version:CAPTURE_CODE_VERSION});
+    sendResponse({ ok: true, state: { ...captureState } });
     runFullPageCapture(message)
       .catch((error) => {
         if (error?.name === "CaptureCancelled" || captureState.cancelling) {
@@ -654,6 +815,8 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         });
       })
       .finally(() => {
+        captureControls?.remove();
+        captureControls = null;
         captureState.running = false;
         globalThis.__htmlConverterCaptureRunning = false;
         if (captureState.cancelling) {
@@ -663,10 +826,20 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         }
       });
     return false;
-  });
+  };
+  chrome.runtime.onMessage.addListener(captureMessageListener);
+  globalThis.__htmlConverterCaptureListenerCleanup = () => chrome.runtime.onMessage.removeListener(captureMessageListener);
 
   async function runFullPageCapture(job) {
     const { jobId, windowId, title, imageOptions } = job;
+    let pickedScope = null;
+    if (job.pickToken) {
+      const picked = globalThis.__htmlConverterPickedScroll;
+      delete globalThis.__htmlConverterPickedScroll;
+      if (!picked || picked.token !== job.pickToken || picked.element.isConnected === false)
+        throw new Error("指定捲動區已失效，請重新選取。");
+      pickedScope = {root:picked.element,scroller:picked.element,manual:true};
+    }
     // Keep every scroll tile lossless. Encoding each tile as JPG and then
     // encoding the stitched canvas as JPG caused double compression blur.
     const segmentCaptureOptions = { format: "png" };
@@ -698,7 +871,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     let captureScrollInputPoint = null;
     const resizeSensorHitTestOriginals = [];
     try {
-      const debuggerStart = await chrome.runtime.sendMessage({ type: "begin-full-page-capture-session", jobId });
+      const debuggerStart = await chrome.runtime.sendMessage({ type: "begin-full-page-capture-session", jobId, ...(job.sourceFrame?{sourceFrame:job.sourceFrame}:{}) });
       if (!debuggerStart?.ok) throw new Error(debuggerStart?.message || "無法啟用來源分頁背景截圖。");
       debuggerSessionStarted = true;
       checkpoint();
@@ -710,6 +883,8 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       sendProgress(jobId, { done: 0, total: 1, message: "分析頁面尺寸…" }, modeNotice, backgroundMode === "visible" ? "warning" : "");
       sendProgress(jobId, null, "", "", { event: "capture-zoom", originalZoom: debuggerStart.originalZoom,
         normalizedTo100: false, effectiveZoom: debuggerStart.originalZoom });
+      if(job.sourceFrame)sendProgress(jobId,null,"","",{event:"authorized-frame-capture",frameId:job.sourceFrame.frameId,
+        ownerFrameId:job.sourceFrame.ownerFrameId,width:job.sourceFrame.width,height:job.sourceFrame.height});
       root.style.scrollBehavior = "auto";
       // HackMD's resize-sensor-shrink can cover the viewport with an invisible
       // iframe. Its scrollHeight/scrollTop are only a resize measurement, and
@@ -770,9 +945,25 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // element heights. SPA shells such as ChatGPT can report similar ranges
       // for window and the real conversation scroller while only the latter
       // actually moves.
-      const windowScrollVerified = await probeCaptureWindowScroll(window, windowRange);
-      activeScroller = windowScrollVerified ? null :
-        await selectCaptureScrollContainer(window, windowRange, scrollCandidates, document.scrollingElement, body);
+      sendProgress(jobId, null, "", "", getCaptureForegroundDiagnostic(document, window));
+      const modalScope = pickedScope || findCaptureModalScope(document, window);
+      const windowScrollVerified = modalScope ? false : await probeCaptureWindowScroll(window, windowRange);
+      if (modalScope) {
+        activeScroller = modalScope.scroller;
+        const range = Math.max(0, activeScroller.scrollHeight - activeScroller.clientHeight);
+        if (range > 2 && !await probeCaptureScrollContainer(activeScroller)) {
+          throw new Error("目前彈出視窗的捲動區未通過驗證，請保持視窗開啟後重試。");
+        }
+        scrollProbeDiagnostics = "前景彈出視窗捲動已驗證";
+        const modalRect=getCaptureElementRectInTopViewport(activeScroller,window);
+        captureScrollInputPoint = {x:Math.round((Math.max(0,modalRect.left)+Math.min(viewportWidth,modalRect.right))/2),
+          y:Math.round((Math.max(0,modalRect.top)+Math.min(viewportHeight,modalRect.bottom))/2)};
+        sendProgress(jobId, null, "已偵測到彈出視窗，將擷取視窗內完整內容。", "", {
+          event: "modal-scroll-preflight", manual: Boolean(pickedScope), selectedScroller: describeScroller(activeScroller) });
+      } else {
+        activeScroller = windowScrollVerified ? null :
+          await selectCaptureScrollContainer(window, windowRange, scrollCandidates, document.scrollingElement, body);
+      }
       if (!activeScroller) {
         if (windowScrollVerified) {
           // When Opera/Chromium refuses debugger attachment, the background
@@ -835,7 +1026,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // inert/clipped DIVs whose scrollTop accepts values but whose user scroll
       // is owned by another node. Verify every selected element with a real
       // browser wheel event before sizing or stitching the output.
-      if (activeScroller) {
+      if (activeScroller && !modalScope) {
         const probePoint = activeScroller.ownerDocument === document
           ? getCaptureScrollProbePoint(activeScroller, document, viewportWidth, viewportHeight)
           : { x: Math.round(viewportWidth * 0.68), y: Math.round(viewportHeight * 0.45) };
@@ -886,7 +1077,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // non-table page; see the mutation probe before the capture loop.
       const conservativeStride = getDynamicCaptureStride(captureStepHeight);
       let captureStepStride = conservativeStride;
-      const chatGPTContentCapture = Boolean(activeScroller && /(^|\.)chatgpt\.com$/i.test(location.hostname));
+      const chatGPTContentCapture = Boolean(!modalScope && activeScroller && /(^|\.)chatgpt\.com$/i.test(location.hostname));
       const iframeContentCapture = Boolean(activeScroller && activeScroller.ownerDocument !== document &&
         activeScroller.ownerDocument?.defaultView?.frameElement);
       const scrollerRect = activeScroller
@@ -897,6 +1088,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         width: Math.max(1, Math.min(viewportWidth, scrollerRect.right) - Math.max(0, scrollerRect.left)),
         height: Math.max(1, Math.min(viewportHeight, scrollerRect.bottom) - Math.max(0, scrollerRect.top))
       } : { left: 0, top: 0, width: viewportWidth, height: viewportHeight };
+      captureControlCrop = modalScope ? captureRect : null;
       const captureViewportHeight = activeScroller
         ? Math.min(activeScroller.clientHeight, captureRect.height)
         : viewportHeight;
@@ -927,7 +1119,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
           rect.left < viewportWidth && rect.top < viewportHeight;
       };
 
-      const mediaRail = getLinkedInMediaRail(location.hostname, activeScroller, captureRect,
+      const mediaRail = modalScope ? null : getLinkedInMediaRail(location.hostname, activeScroller, captureRect,
         document, viewportWidth, viewportHeight);
       const mediaRailWidth = mediaRail?.width || 0;
       if (mediaRail) {
@@ -941,7 +1133,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       // belong in the first tile, but repeated overlays obscure page content
       // in later tiles. Their pinned position is re-verified after scrolling
       // before any element is hidden; ordinary moving content is preserved.
-      if (!chatGPTContentCapture && !iframeContentCapture) {
+      if (!modalScope && !chatGPTContentCapture && !iframeContentCapture) {
         const fixedCandidates = collectCaptureUiNodes(document).filter((element) => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
@@ -964,7 +1156,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       const partCount = Math.ceil(height / partCssHeight);
       if (partCount > 100) throw new Error(`頁面長度需要拆成 ${partCount} 張，超出安全下載數量。請改用「另存 PDF」。`);
 
-      const scrollDescription = activeScroller ? "內部捲動區" : "整個頁面";
+      const scrollDescription = modalScope ? "前景彈出視窗" : activeScroller ? "內部捲動區" : "整個頁面";
 
       // Detect the complete edge sidebar, not just its outer fixed element.
       // Frameworks may mark inner controls/containers fixed or sticky too; if
@@ -977,7 +1169,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       const isPersistentSidePanel = (el, rect = el.getBoundingClientRect()) => {
         return isCaptureSidebarPanel(el, rect, viewportWidth, viewportHeight, getComputedStyle);
       };
-      const sidebarCandidates = (chatGPTContentCapture || iframeContentCapture) ? [] : [...document.querySelectorAll("body *")]
+      const sidebarCandidates = (modalScope || chatGPTContentCapture || iframeContentCapture) ? [] : [...document.querySelectorAll("body *")]
         .filter((el) => isVisible(el) && isPersistentSidePanel(el));
       const persistentSidePanelRoots = sidebarCandidates.filter((el) => {
         for (let parent = el.parentElement; parent && parent !== body; parent = parent.parentElement) {
@@ -1204,6 +1396,9 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         ? Math.max(0, activeScroller.scrollHeight - activeScroller.clientHeight)
         : Math.max(0, Math.max(root.scrollHeight, body.scrollHeight || 0, root.clientHeight) - viewportHeight);
       const scrollToAndWait = async (value) => {
+        if (modalScope && !verifyCaptureModalScope(modalScope, document, window)) {
+          throw new Error("擷取中的彈出視窗已關閉或被其他視窗遮住，已停止擷取。");
+        }
         const requestedY = Math.max(0, value);
         const previousY = getScrollY();
         const maxY = getMaxScrollY();
@@ -1256,7 +1451,9 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
               let movedCandidate = null;
               if (wheelResult?.ok) {
                 await sleep(180);
-                if ((window.scrollY - windowBeforeWheel) * wheelDirection > 3) {
+                if (modalScope) {
+                  // The chosen foreground owner is locked; wheel motion must not switch to the background.
+                } else if ((window.scrollY - windowBeforeWheel) * wheelDirection > 3) {
                   activeScroller = null;
                   activeScrollerIsReversed = false;
                 } else if (documentScroller && (documentScroller.scrollTop - documentBeforeWheel) * wheelDirection > 3) {
@@ -1427,6 +1624,10 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         scrollbarPaint.refresh();
         const captured = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, `第 ${i + 1} 段`);
         const image = await loadImage(captured.dataUrl);
+        if (modalScope && !verifyCaptureModalScope(modalScope, document, window)) {
+          image.close?.();
+          throw new Error("彈出視窗在截圖期間已關閉或被遮住，已停止擷取。");
+        }
         sendProgress(jobId, null, "", "", { event: "segment-capture-geometry",
           documentClip, viewport: { width: viewportWidth, height: viewportHeight }, bottomGutterCss, dpr });
 
@@ -1595,6 +1796,10 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         scrollbarPaint.refresh();
         const tailCapture = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, "頁尾補擷取");
         const tailImage = await loadImage(tailCapture.dataUrl);
+        if (modalScope && !verifyCaptureModalScope(modalScope, document, window)) {
+          tailImage.close?.();
+          throw new Error("彈出視窗在頁尾補擷取期間已關閉，已停止擷取。");
+        }
         const scale = tailImage.width / viewportWidth;
         const sourceTop = (captureRect.top + Math.max(0, outputCoveredCss - tailY)) * scale;
         const sourceHeight = bottomGap * scale;
@@ -1770,9 +1975,11 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     while (true) {
       checkpoint();
       try {
-        const response = await chrome.runtime.sendMessage({
-          type: "capture-full-page-segment", jobId, windowId, options
-        });
+        let response;
+        try {
+          if (captureControls && (!captureControlCrop || captureControls.overlaps(captureControlCrop))) { captureControls.hide(); await sleep(32); }
+          response = await chrome.runtime.sendMessage({ type: "capture-full-page-segment", jobId, windowId, options });
+        } finally { captureControls?.show(); }
         checkpoint();
         if (!response?.ok || !response.dataUrl) throw new Error(response?.message || "瀏覽器沒有回傳截圖片段。");
         return response;

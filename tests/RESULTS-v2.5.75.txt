@@ -1,0 +1,21 @@
+PASS authorized_frame_capture_test.js
+PASS baseline_preservation_test.js
+PASS bottom_frame_clamp_test.js
+PASS capture_cancel_test.js
+PASS dropdown_capture_test.js
+PASS dropdown_preservation_test.js
+PASS facebook_photo_test.js
+PASS header_overlay_test.js
+PASS linkedin_media_test.js
+PASS linkedin_scroll_test.js
+PASS modal_capture_test.js
+PASS modal_structure_test.js
+PASS native_scale_test.js
+PASS onenote_client_test.js
+PASS scroll_picker_ui_test.js
+PASS scroll_retry_test.js
+PASS scrollbar_paint_test.js
+PASS scrollbar_seam_test.js
+PASS smoke_test.js
+PASS tail_scroll_limit_test.js
+20/20 Node test files passed. JS syntax passed. Browser extension E2E / Opera-Coupang output not verified.

@@ -5,7 +5,7 @@ const end=source.indexOf('      if (outputCoveredCss < height - 2)',start);
 const block=source.slice(start,end);
 async function run(maxY,imageHeight=1923) {
  const calls=[],draws=[],events=[];let removed=false,appended=false;
- const ctx={height:5477,outputCoveredCss:5468.444661458333,activeScrollerIsReversed:false,
+ const ctx={modalScope:null,height:5477,outputCoveredCss:5468.444661458333,activeScrollerIsReversed:false,
   activeScroller:null,document:{createElement:()=>({style:{},setAttribute(){},remove(){removed=true}})},
   body:{appendChild(){appended=true}},viewportHeight:854,viewportWidth:1672,
   getMaxScrollY:()=>maxY,scrollToAndWait:async y=>{calls.push(y);if(y>maxY)throw Error('unreachable scroll');return y;},

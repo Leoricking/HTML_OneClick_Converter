@@ -1,3 +1,5 @@
+// v75: source-frame conditional routing/crop and explicit frameId 0 for regular page start.
+// v74 popup.html change: help text for the existing scroll-region button only; CSS/handlers unchanged.
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
 const src=fs.readFileSync(path.join(__dirname,'../capture.js'),'utf8');
 const c={chrome:{runtime:{onMessage:{addListener(){}}}}};vm.createContext(c);vm.runInContext(src,c);
@@ -30,7 +32,7 @@ assert.strictEqual(failureDoc.styles.length,0,'failure must restore painted scro
 assert(src.includes('scrollbarPaint?.restore();'));
 // Unrelated product behavior and background capture remain byte-identical.
 const crypto=require('crypto');
-const expected={"background.js":"37ffa4f7bc8774b5b27d719bd859412bdc9d05ac36a4985da46b964aee36d2a1","popup.js":"295e54c62f7777406e03558a34566be7d2862bccab83fa253bf04013d86ad52a","popup.html":"6fd1aa7fb2a0843622ee11a3a07c155975a6854119dd1c26301c2b571641dd02","popup.css":"5b7d8f62c377f0e7356422c980bdb708dd34d99602f6c443a93f321d4c5a2b8d","onenote.js":"67c4a5356a0a31e1fbfd7f04c75ed5a2a2bea71c474826937e5118f53f488372"};
+const expected={"background.js":"a9ea712f8a68df5a20e34f42ed2d60c4830a475469fcb9bde718a7547b78aa53","popup.js":"2af7d382e33115f41399554cb8f042fd9197a140b356682c265934dd9e7aadf5","popup.html":"5f8968f4c40c4719be095e6f3940d0f2c5c22875d63244a74d2a3c14afedeb1a","popup.css":"c6b2df7481525a1cfea09b38570d47a0fa1868ce919b2afaed5bfd751a06e18a","onenote.js":"67c4a5356a0a31e1fbfd7f04c75ed5a2a2bea71c474826937e5118f53f488372"};
 // background has an intentionally different baseline since v57; compare its
 // current expected hash separately in the release packaging check.
 for(const [name,hash] of Object.entries(expected).filter(([name])=>name!=='background.js'))

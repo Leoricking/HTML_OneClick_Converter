@@ -207,6 +207,7 @@ function showCaptureState(state) {
   button.textContent = activeCaptureState.cancelling ? "正在取消…" : "取消擷取";
   $("capture-full").disabled = Boolean(activeCaptureState.running);
   $("capture-dropdown").disabled = Boolean(activeCaptureState.running);
+  $("capture-scroll-region").disabled = Boolean(activeCaptureState.running);
 }
 async function refreshCaptureState() {
   const revision = captureStateRevision;
@@ -229,11 +230,12 @@ $("cancel-capture").addEventListener("click", async () => {
   }
 });
 refreshCaptureState().catch(() => {});
+setInterval(() => refreshCaptureState().catch(() => {}), 1500);
 function setBusy(busy) {
   document.querySelectorAll("button, input, select, textarea").forEach((control) => {
     control.disabled = control.id === "cancel-capture" ? (!activeCaptureState.running || activeCaptureState.cancelling) : busy;
   });
-  if (activeCaptureState.running) { $("capture-full").disabled = true; $("capture-dropdown").disabled = true; }
+  if (activeCaptureState.running) { $("capture-full").disabled = true; $("capture-dropdown").disabled = true; $("capture-scroll-region").disabled = true; }
 }
 function setStatus(message, type = "") {
   statusEl.textContent = message;
@@ -1284,11 +1286,12 @@ $("capture-full").addEventListener("click", () => run(async () => {
       windowId: tab.windowId,
       title: tab.title,
       imageOptions
-    }, callback),
+    }, {frameId:0}, callback),
     "啟動完整頁面截圖",
     15000
   );
   if (!response?.ok) throw new Error(response?.message || "無法啟動背景完整頁面截圖。");
+  showCaptureState(response.state || {jobId, running:true, cancelling:false});
   await refreshCaptureState();
   if (activeCaptureState.running && !activeCaptureState.cancelling) setStatus("完整頁面截圖已在網頁背景開始；可關閉此視窗，完成後會自動下載。", "ok");
 }));
@@ -1300,5 +1303,14 @@ $("capture-dropdown").addEventListener("click", () => run(async () => {
   await chrome.scripting.executeScript({target:{tabId:tab.id},func:options=>{globalThis.__dropdownCaptureOptions=options;},args:[imageOptions]});
   await chrome.scripting.executeScript({target:{tabId:tab.id},files:["dropdown-picker.js"]});
   setStatus("請在網頁點選下拉欄位，讀取全部選項後會開啟預覽。", "ok");
+  window.close();
+}));
+
+$("capture-scroll-region").addEventListener("click", () => run(async () => {
+  const tab=await getActiveTab();await ensurePageAccess(tab);
+  await chrome.scripting.executeScript({target:{tabId:tab.id},files:["capture.js"]});
+  await chrome.scripting.executeScript({target:{tabId:tab.id},func:job=>{globalThis.__scrollCaptureJob=job;},
+    args:[{jobId:crypto.randomUUID(),imageOptions:getImageOptions()}]});
+  await chrome.scripting.executeScript({target:{tabId:tab.id},files:["scroll-picker.js"]});
   window.close();
 }));

@@ -17,6 +17,7 @@ const loop = source.slice(start, end);
     const context = {chrome:{runtime:{onMessage:{addListener(){}}}},console,scenario};
     const result = await vm.runInNewContext(source + `
 (async()=>{
+ const modalScope=null;
  let position=scenario.previous, clock=0, activeScroller=null, activeScrollerIsReversed=false;
  const events=[],deltas=[];
  const window={get scrollY(){return position;},scrollTo(){position=scenario.initial;}};
