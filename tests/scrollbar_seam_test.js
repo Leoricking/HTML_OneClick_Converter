@@ -24,7 +24,7 @@ for(const scale of [1,1.5,2.625,3]) {
   const short=context.mapNativeCaptureRect({left:0,top:0,width:vw,height:vh},vw*scale,590*scale,vw,gutter);
   assert(short.height<=574*scale);
 }
-const hashes={"background.js": "5677a1854c14f7a5c3d405d7fc7a889441f88a9f309e426917543cd38eb9f5f2", "popup.js": "fda6b70e09298a6aea93978dc8b0648e0d7e6a27ec82190f93e7d804dd4b07f4", "popup.html": "9ffd49597fa3fce54969da1fdb4605389bc0ee6310741e564abc56be39c8c237", "popup.css": "5b7d8f62c377f0e7356422c980bdb708dd34d99602f6c443a93f321d4c5a2b8d", "onenote.js": "67c4a5356a0a31e1fbfd7f04c75ed5a2a2bea71c474826937e5118f53f488372"};
+const hashes={"background.js": "37ffa4f7bc8774b5b27d719bd859412bdc9d05ac36a4985da46b964aee36d2a1", "popup.js": "295e54c62f7777406e03558a34566be7d2862bccab83fa253bf04013d86ad52a", "popup.html": "6fd1aa7fb2a0843622ee11a3a07c155975a6854119dd1c26301c2b571641dd02", "popup.css": "5b7d8f62c377f0e7356422c980bdb708dd34d99602f6c443a93f321d4c5a2b8d", "onenote.js": "67c4a5356a0a31e1fbfd7f04c75ed5a2a2bea71c474826937e5118f53f488372"};
 for(const [name,hash] of Object.entries(hashes)) {
  assert.strictEqual(require('crypto').createHash('sha256').update(fs.readFileSync(path.join(__dirname,'..',name))).digest('hex'),hash,name+' changed unexpectedly');
 }

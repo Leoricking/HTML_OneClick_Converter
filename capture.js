@@ -111,8 +111,13 @@ function getCaptureSourceCssHeight(sourcePixelHeight, dpr) {
   return Math.max(0, Number(sourcePixelHeight) || 0) / Math.max(1, Number(dpr) || 1);
 }
 
-function hasCoveredBottomFrame(actualY, liveMaxY, coveredCss, frameCssHeight, dpr) {
-  return actualY >= liveMaxY - 3 &&
+function hasCoveredBottomFrame(actualY, liveMaxY, coveredCss, frameCssHeight, dpr, bottomClampPx = 0) {
+  // The scroll verifier can establish a bounded, settled tail clamp even when
+  // body.scrollHeight overstates the reachable document range. Use that same
+  // evidence here; otherwise a fully consumed bottom frame gets captured again.
+  const atBottom = actualY >= liveMaxY - 3 ||
+    (bottomClampPx > 0 && bottomClampPx <= 64 && actualY >= liveMaxY - bottomClampPx - 3);
+  return atBottom &&
     Math.abs(coveredCss - (actualY + frameCssHeight)) <= 0.5 / dpr;
 }
 
@@ -271,7 +276,7 @@ function canTrimCaptureTail(preflightHeight, liveHeight, coveredHeight, scrollY,
 }
 
 function isCoveredClampedTail(sourceTopCss, viewportHeight, coveredHeight, actualY, liveMaxY, bottomClampPx) {
-  return sourceTopCss >= viewportHeight && bottomClampPx > 0 && bottomClampPx <= 64 &&
+  return sourceTopCss >= viewportHeight - 1e-7 && bottomClampPx > 0 && bottomClampPx <= 64 &&
     actualY >= liveMaxY - 64 && Math.abs(coveredHeight - (actualY + viewportHeight)) <= 2;
 }
 
@@ -571,8 +576,27 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
   if (globalThis.__htmlConverterCaptureListener) return;
   globalThis.__htmlConverterCaptureListener = true;
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let captureState = { jobId: "", running: false, cancelling: false };
+  let restoring = false;
+  let wakeCancellation = null;
+  const checkpoint = () => {
+    if (captureState.cancelling && !restoring) {
+      const error = new Error("使用者已取消擷取。");
+      error.name = "CaptureCancelled";
+      throw error;
+    }
+  };
+  const sleep = async (ms) => {
+    checkpoint();
+    await new Promise((resolve) => {
+      const finish = () => { clearTimeout(timer); wakeCancellation = null; resolve(); };
+      const timer = setTimeout(finish, ms);
+      wakeCancellation = finish;
+    });
+    checkpoint();
+  };
   const sendProgress = (jobId, progress, status, statusType = "", details = null) => {
+    if (captureState.cancelling && statusType !== "cancelled" && details?.event !== "capture-finished" && status !== "正在取消並還原網頁…") return;
     const entry = {
       time: new Date().toISOString(),
       progress: progress?.message || "",
@@ -585,6 +609,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     chrome.runtime.sendMessage({
       type: "full-page-capture-progress",
       jobId,
+      captureState: { ...captureState },
       progress,
       status,
       statusType,
@@ -593,21 +618,50 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
   };
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "get-full-page-capture-state") {
+      sendResponse({ ok: true, state: { ...captureState } });
+      return false;
+    }
+    if (message?.type === "cancel-full-page-capture") {
+      if (!captureState.running || message.jobId !== captureState.jobId) {
+        sendResponse({ ok: false, message: "這個擷取工作已結束。" });
+        return false;
+      }
+      captureState.cancelling = true;
+      wakeCancellation?.();
+      sendProgress(captureState.jobId, null, "正在取消並還原網頁…", "warning");
+      sendResponse({ ok: true, state: { ...captureState } });
+      return false;
+    }
     if (message?.type !== "start-full-page-capture") return false;
     if (globalThis.__htmlConverterCaptureRunning) {
       sendResponse({ ok: false, message: "目前已有一個完整頁面截圖正在執行。" });
       return false;
     }
+    captureState = { jobId: message.jobId, running: true, cancelling: false };
+    restoring = false;
     globalThis.__htmlConverterCaptureRunning = true;
+    sendProgress(message.jobId, { done: 0, total: 1, message: "準備擷取…" }, "正在啟動完整頁面截圖…");
     sendResponse({ ok: true });
     runFullPageCapture(message)
       .catch((error) => {
+        if (error?.name === "CaptureCancelled" || captureState.cancelling) {
+          return;
+        }
         const reason = error?.message || String(error);
         sendProgress(message.jobId, null, `完整頁面截圖失敗：${reason}`, "error", {
           event: "capture-error", message: reason, stack: error?.stack || ""
         });
       })
-      .finally(() => { globalThis.__htmlConverterCaptureRunning = false; });
+      .finally(() => {
+        captureState.running = false;
+        globalThis.__htmlConverterCaptureRunning = false;
+        if (captureState.cancelling) {
+          sendProgress(message.jobId, null, "已取消擷取並還原網頁。已下載的檔案會保留。", "cancelled", { event: "capture-cancelled" });
+        } else {
+          sendProgress(message.jobId, null, "", "", { event: "capture-finished" });
+        }
+      });
     return false;
   });
 
@@ -647,6 +701,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       const debuggerStart = await chrome.runtime.sendMessage({ type: "begin-full-page-capture-session", jobId });
       if (!debuggerStart?.ok) throw new Error(debuggerStart?.message || "無法啟用來源分頁背景截圖。");
       debuggerSessionStarted = true;
+      checkpoint();
       scrollbarPaint = suppressCaptureScrollbarPaint(document);
       const backgroundMode = debuggerStart.mode || "debugger";
       const modeNotice = backgroundMode === "visible"
@@ -1450,7 +1505,11 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         // The physical frame can end before the nominal viewport. At the
         // live bottom, hand the uncovered strip to the tail capture instead
         // of taking the same scroll frame again.
-        if (hasCoveredBottomFrame(actualY, getMaxScrollY(), outputCoveredCss, sourceCssHeight, dpr)) break;
+        if (hasCoveredBottomFrame(actualY, getMaxScrollY(), outputCoveredCss, sourceCssHeight, dpr, bottomClampPx)) {
+          sendProgress(jobId, null, "", "", { event: "capture-bottom-frame-covered",
+            actualY, reportedMaxY: getMaxScrollY(), bottomClampPx, outputCoveredCss, sourceCssHeight });
+          break;
+        }
         if (i === uniqueSteps.length - 1 && outputCoveredCss < height - 2) {
           // Infinite-scroll sites can extend after the original last planned
           // tile. Add another iteration and keep following the covered edge.
@@ -1526,13 +1585,22 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
         tailSpacer.setAttribute("aria-hidden", "true");
         tailSpacer.style.cssText = `display:block!important;position:relative!important;height:${viewportHeight}px!important;min-height:${viewportHeight}px!important;flex-shrink:0!important;pointer-events:none!important;`;
         (activeScroller || body).appendChild(tailSpacer);
-        const tailY = await scrollToAndWait(outputCoveredCss);
+        // Coverage is a document coordinate, not a reachable scroll offset.
+        // Absolute/overflowing content can make the added spacer increase the
+        // live range by less than its CSS height. Capture from the reachable
+        // bottom, then retain only the still-missing document rows below it.
+        const tailMaxY = Math.max(0, getMaxScrollY());
+        const tailTargetY = Math.min(outputCoveredCss, tailMaxY);
+        const tailY = await scrollToAndWait(tailTargetY);
         scrollbarPaint.refresh();
         const tailCapture = await captureSegmentWithRetry(jobId, windowId, segmentCaptureOptions, "頁尾補擷取");
         const tailImage = await loadImage(tailCapture.dataUrl);
         const scale = tailImage.width / viewportWidth;
         const sourceTop = (captureRect.top + Math.max(0, outputCoveredCss - tailY)) * scale;
         const sourceHeight = bottomGap * scale;
+        sendProgress(jobId, null, "", "", {event:"capture-tail-geometry",
+          coveredCss:outputCoveredCss, gapCss:bottomGap, tailMaxY, tailTargetY, actualY:tailY,
+          sourceTop, sourceHeight, imageHeight:tailImage.height, scale});
         if (sourceTop + sourceHeight > tailImage.height - Math.ceil(bottomGutterCss * scale) + 1) {
           tailImage.close?.();
           throw new Error("頁尾原尺寸影格覆蓋不足，已停止下載，請複製診斷 Log。");
@@ -1651,6 +1719,7 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
       sendProgress(jobId, { done: canvases.length, total: canvases.length, message: "下載完成" },
         `完整網頁 ${imageOptions.label} 已自動下載${canvases.length > 1 ? ` ${canvases.length} 張分段圖片` : ""}，共拼接 ${uniqueSteps.length} 段。`, "ok");
     } finally {
+      restoring = true;
       scrollbarPaint?.restore();
       tailSpacer?.remove();
       for (const panel of persistentSidePanelRegions) {
@@ -1699,13 +1768,16 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     const maxAttempts = 6;
     let attempt = 1;
     while (true) {
+      checkpoint();
       try {
         const response = await chrome.runtime.sendMessage({
           type: "capture-full-page-segment", jobId, windowId, options
         });
+        checkpoint();
         if (!response?.ok || !response.dataUrl) throw new Error(response?.message || "瀏覽器沒有回傳截圖片段。");
         return response;
       } catch (error) {
+        checkpoint();
         lastError = error;
         const reason = error?.message || String(error);
         if (reason.includes("[CAPTURE_WAITING_FOR_SOURCE_TAB]")) {
@@ -1727,15 +1799,17 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
   function loadImage(src) {
     return new Promise((resolve, reject) => {
       const image = new Image();
-      image.onload = () => resolve(image);
+      image.onload = () => { try { checkpoint(); resolve(image); } catch (error) { reject(error); } };
       image.onerror = () => reject(new Error("截圖片段載入失敗。"));
       image.src = src;
     });
   }
   function canvasToBlob(canvas, type, quality) {
+    checkpoint();
     return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("無法產生完整網頁圖片。")), type, quality));
   }
   function blobToDataUrl(blob) {
+    checkpoint();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
@@ -1744,17 +1818,21 @@ function findMovedCaptureScroller(documentObject, beforePositions, direction = 1
     });
   }
   async function transferImageForDownload(jobId, filename, dataUrl) {
+    checkpoint();
     const chunkSize = 512 * 1024;
-    const started = await chrome.runtime.sendMessage({ type: "begin-full-page-download", jobId, filename });
+    const started = await chrome.runtime.sendMessage({ type: "begin-full-page-download", jobId, captureJobId: captureState.jobId, filename });
     if (!started?.ok) throw new Error(started?.message || "無法準備長圖下載。");
     try {
       for (let offset = 0; offset < dataUrl.length; offset += chunkSize) {
+        checkpoint();
         const appended = await chrome.runtime.sendMessage({
           type: "append-full-page-download", jobId, chunk: dataUrl.slice(offset, offset + chunkSize)
         });
         if (!appended?.ok) throw new Error(appended?.message || "長圖資料傳送失敗。");
       }
+      checkpoint();
       const result = await chrome.runtime.sendMessage({ type: "finish-full-page-download", jobId });
+      checkpoint();
       if (!result?.ok) throw new Error(result?.message || "完整網頁圖片下載失敗。");
       return result;
     } catch (error) {

@@ -136,12 +136,18 @@
         <small>自動捲動並拼接成整頁長圖（PNG / JPG）</small>
       </button>
 
+      <button id="capture-dropdown" type="button">
+        <span>擷取下拉清單</span>
+        <small>點選原生選單，預覽全部項目並儲存 PNG / JPG</small>
+      </button>
+
       <div class="capture-feedback" aria-label="完整頁面下載狀態">
         <div id="progress" class="progress hidden">
           <div class="progress-track"><div id="progress-bar"></div></div>
           <span id="progress-text">處理中…</span>
         </div>
         <div id="status" class="status" role="status" aria-live="polite"></div>
+        <button id="cancel-capture" type="button" class="hidden">取消擷取</button>
         <button id="copy-capture-log" class="capture-log-button" type="button">複製完整診斷 Log</button>
         <textarea id="capture-log-output" class="capture-log-output hidden" readonly aria-label="完整頁面截圖診斷記錄"></textarea>
       </div>

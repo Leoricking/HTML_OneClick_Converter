@@ -20,7 +20,7 @@ let appended=false,removed=false,draw;
 Object.assign(c,{height:2694,outputCoveredCss:2677.6429683476417,activeScrollerIsReversed:false,scrollbarPaint:{refresh(){}},
  activeScroller:{appendChild(){appended=true}},document:{createElement(){return {setAttribute(){},style:{},remove(){removed=true}}}},
  viewportHeight:731,viewportWidth:1433,body:{},tailSpacer:null,jobId:'test',windowId:1,segmentCaptureOptions:{format:'png'},
- scrollToAndWait:async y=>y,captureSegmentWithRetry:async()=>({dataUrl:'test'}),loadImage:async()=>({width:3762,height:1877}),
+ getMaxScrollY:()=>3000,scrollToAndWait:async y=>y,captureSegmentWithRetry:async()=>({dataUrl:'test'}),loadImage:async()=>({width:3762,height:1877}),
  captureRect:{left:0,top:152,width:376,height:488},bottomGutterCss:0,chatGPTContentCapture:false,mediaRailWidth:0,
  drawAcrossParts:(...args)=>{draw=args},sendProgress(){}});
 (async()=>{

@@ -196,10 +196,44 @@ $("onenote-sign-out").addEventListener("click", () => run(async () => {
   setStatus("已清除本機 Microsoft 登入權杖。", "ok");
 }));
 
+let activeCaptureState = { running: false };
+let captureStateRevision = 0;
+function showCaptureState(state) {
+  captureStateRevision++;
+  activeCaptureState = state || { running: false };
+  const button = $("cancel-capture");
+  button.classList.toggle("hidden", !activeCaptureState.running);
+  button.disabled = !activeCaptureState.running || activeCaptureState.cancelling;
+  button.textContent = activeCaptureState.cancelling ? "正在取消…" : "取消擷取";
+  $("capture-full").disabled = Boolean(activeCaptureState.running);
+  $("capture-dropdown").disabled = Boolean(activeCaptureState.running);
+}
+async function refreshCaptureState() {
+  const revision = captureStateRevision;
+  const response = await chrome.runtime.sendMessage({ type: "get-full-page-capture-state" });
+  if (response?.ok && revision === captureStateRevision) showCaptureState(response.state);
+}
+$("cancel-capture").addEventListener("click", async () => {
+  const jobId = activeCaptureState.jobId;
+  if (!activeCaptureState.running || !jobId) return;
+  showCaptureState({ ...activeCaptureState, cancelling: true });
+  setStatus("正在取消並還原網頁…");
+  try {
+    const result = await chrome.runtime.sendMessage({ type: "cancel-full-page-capture", jobId });
+    if (!result?.ok) throw new Error(result?.message || "取消擷取失敗，請重試。");
+    // A terminal progress notification may arrive before this response.
+    if (activeCaptureState.running && activeCaptureState.jobId === jobId) showCaptureState(result.state);
+  } catch (error) {
+    showCaptureState({ ...activeCaptureState, cancelling: false });
+    setStatus(error.message, "error");
+  }
+});
+refreshCaptureState().catch(() => {});
 function setBusy(busy) {
   document.querySelectorAll("button, input, select, textarea").forEach((control) => {
-    control.disabled = busy;
+    control.disabled = control.id === "cancel-capture" ? (!activeCaptureState.running || activeCaptureState.cancelling) : busy;
   });
+  if (activeCaptureState.running) { $("capture-full").disabled = true; $("capture-dropdown").disabled = true; }
 }
 function setStatus(message, type = "") {
   statusEl.textContent = message;
@@ -217,6 +251,7 @@ function hideProgress() {
 }
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type !== "full-capture-progress-update") return;
+  if (message.captureState) showCaptureState(message.captureState);
   if (message.progress) setProgress(message.progress.done, message.progress.total, message.progress.message);
   if (message.status) setStatus(message.status, message.statusType || "");
 });
@@ -1254,5 +1289,16 @@ $("capture-full").addEventListener("click", () => run(async () => {
     15000
   );
   if (!response?.ok) throw new Error(response?.message || "無法啟動背景完整頁面截圖。");
-  setStatus("完整頁面截圖已在網頁背景開始；可關閉此視窗，完成後會自動下載。", "ok");
+  await refreshCaptureState();
+  if (activeCaptureState.running && !activeCaptureState.cancelling) setStatus("完整頁面截圖已在網頁背景開始；可關閉此視窗，完成後會自動下載。", "ok");
+}));
+
+$("capture-dropdown").addEventListener("click", () => run(async () => {
+  const tab=await getActiveTab();
+  await ensurePageAccess(tab);
+  const imageOptions=getImageOptions();
+  await chrome.scripting.executeScript({target:{tabId:tab.id},func:options=>{globalThis.__dropdownCaptureOptions=options;},args:[imageOptions]});
+  await chrome.scripting.executeScript({target:{tabId:tab.id},files:["dropdown-picker.js"]});
+  setStatus("請在網頁點選下拉欄位，讀取全部選項後會開啟預覽。", "ok");
+  window.close();
 }));

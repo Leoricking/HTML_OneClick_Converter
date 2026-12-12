@@ -1,7 +1,7 @@
 const fs=require("fs"),path=require("path"),crypto=require("crypto"),assert=require("assert");
 const root=path.resolve(__dirname,"..");
 const sha=x=>crypto.createHash("sha256").update(x).digest("hex");
-const files={"background.js": "39a3314fe78e65a4acf58d44d121eee9ae4273817a583ccc195b2d72f55dce27", "popup.js": "fda6b70e09298a6aea93978dc8b0648e0d7e6a27ec82190f93e7d804dd4b07f4", "popup.html": "9ffd49597fa3fce54969da1fdb4605389bc0ee6310741e564abc56be39c8c237", "popup.css": "5b7d8f62c377f0e7356422c980bdb708dd34d99602f6c443a93f321d4c5a2b8d", "onenote.js": "67c4a5356a0a31e1fbfd7f04c75ed5a2a2bea71c474826937e5118f53f488372"};
+const files={"background.js": "37ffa4f7bc8774b5b27d719bd859412bdc9d05ac36a4985da46b964aee36d2a1", "popup.js": "295e54c62f7777406e03558a34566be7d2862bccab83fa253bf04013d86ad52a", "popup.html": "6fd1aa7fb2a0843622ee11a3a07c155975a6854119dd1c26301c2b571641dd02", "popup.css": "5b7d8f62c377f0e7356422c980bdb708dd34d99602f6c443a93f321d4c5a2b8d", "onenote.js": "67c4a5356a0a31e1fbfd7f04c75ed5a2a2bea71c474826937e5118f53f488372"};
 for(const [name,hash] of Object.entries(files).filter(([name])=>name!=="background.js")) assert.strictEqual(sha(fs.readFileSync(path.join(root,name))),hash,name+" differs from v2.5.54");
 let source=fs.readFileSync(path.join(root,"capture.js"),"utf8");
 // Only the intentional v64 generic inner-container crop is normalized here.
@@ -18,4 +18,4 @@ for(const [name,s] of Object.entries(sections)){
  assert(a>=0&&b>a,name+" missing");
  assert.strictEqual(sha(source.slice(a,b)),s.sha256,name+" differs from v2.5.54");
 }
-console.log("PASS: v2.5.54 UI/OneNote files, geometry preserved except explicitly tested v64 inner-container crop");
+console.log("PASS: v69 cancellation UI baseline, unchanged OneNote/CSS and preserved geometry apart from tested v64 inner-container crop");

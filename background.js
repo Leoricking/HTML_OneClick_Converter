@@ -1,5 +1,11 @@
 importScripts("onenote.js");
 
+const cancelledCaptureJobs = new Set();
+let latestFullPageCaptureState = null;
+function assertCaptureNotCancelled(jobId) {
+  if (jobId && cancelledCaptureJobs.has(jobId)) throw new Error("使用者已取消擷取。");
+}
+
 const pendingFullPageDownloads = new Map();
 const fullPageDebuggerSessions = new Map();
 const visibleCaptureQueues = new Map();
@@ -70,7 +76,7 @@ async function captureTabViewport(tabId, options, jobId) {
   if (session.mode === "visible") {
     const [activeTab] = await chrome.tabs.query({ active: true, windowId: session.windowId });
     if (activeTab?.id !== tabId) throw new Error("[CAPTURE_WAITING_FOR_SOURCE_TAB] 請切回原網頁；截圖會在原分頁回到前景後自動續跑。");
-    const dataUrl = await captureVisibleTabCompat(session.windowId, { format: options?.format === "jpeg" ? "jpeg" : "png", ...(options?.format === "jpeg" && Number.isFinite(options?.quality) ? { quality: options.quality } : {}) });
+    const dataUrl = await captureVisibleTabCompat(session.windowId, { format: options?.format === "jpeg" ? "jpeg" : "png", ...(options?.format === "jpeg" && Number.isFinite(options?.quality) ? { quality: options.quality } : {}) }, jobId);
     return { dataUrl, mode: "visible" };
   }
   const format = options?.format === "jpeg" ? "jpeg" : "png";
@@ -89,6 +95,7 @@ async function captureTabViewport(tabId, options, jobId) {
     };
   }
   if (format === "jpeg" && Number.isFinite(options?.quality)) params.quality = options.quality;
+  assertCaptureNotCancelled(jobId);
   const result = await debuggerCommand(session.target, "Page.captureScreenshot", params);
   if (typeof result?.data !== "string" || !result.data) throw new Error("瀏覽器沒有回傳來源分頁截圖資料。");
   return { dataUrl: `data:image/${format};base64,${result.data}`, mode: "debugger" };
@@ -162,7 +169,7 @@ async function downloadBlob(blob, filename) {
   });
 }
 
-function captureVisibleTabCompat(windowId, options) {
+function captureVisibleTabCompat(windowId, options, captureJobId) {
   const previous = visibleCaptureQueues.get(windowId) || Promise.resolve();
   const capture = previous.catch(() => {}).then(async () => {
     const lastStarted = visibleCaptureStartedAt.get(windowId);
@@ -170,6 +177,7 @@ function captureVisibleTabCompat(windowId, options) {
       const waitMs = VISIBLE_CAPTURE_MIN_INTERVAL_MS - (Date.now() - lastStarted);
       if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
+    assertCaptureNotCancelled(captureJobId);
     visibleCaptureStartedAt.set(windowId, Date.now());
     return captureVisibleTabOnce(windowId, options);
   });
@@ -287,8 +295,33 @@ async function saveSelectedRegion(message, sender) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message) return false;
+  if (["get-full-page-capture-state", "cancel-full-page-capture"].includes(message.type)) {
+    (async () => {
+      const saved = latestFullPageCaptureState || (await chrome.storage.local.get({ fullPageCaptureState: null })).fullPageCaptureState;
+      if (!saved?.tabId || (message.jobId && message.jobId !== saved.jobId)) return { ok: true, state: { running: false } };
+      if (message.type === "cancel-full-page-capture") {
+        cancelledCaptureJobs.add(saved.jobId);
+        for (const [id, pending] of pendingFullPageDownloads) {
+          if (pending.captureJobId === saved.jobId) pendingFullPageDownloads.delete(id);
+        }
+      }
+      try {
+        const result = await chrome.tabs.sendMessage(saved.tabId, { type: message.type, jobId: saved.jobId });
+        return { ...result, state: result?.state ? { ...result.state, tabId: saved.tabId } : { running: false } };
+      } catch (error) {
+        if (message.type === "cancel-full-page-capture") throw error;
+        return { ok: true, state: { running: false } };
+      }
+    })().then(sendResponse).catch(error => sendResponse({ ok: false, message: error.message }));
+    return true;
+  }
   if (message.type === "full-page-capture-progress") {
+    const state = message.captureState && sender.tab?.id
+      ? { ...message.captureState, tabId: sender.tab.id } : null;
+    const stateChanged = state && JSON.stringify(state) !== JSON.stringify(latestFullPageCaptureState);
+    if (state) latestFullPageCaptureState = state;
     captureDiagnosticWriteQueue = captureDiagnosticWriteQueue.then(async () => {
+    if (stateChanged) await chrome.storage.local.set({ fullPageCaptureState: state });
     if (message.diagnostic) {
       const stored = await chrome.storage.local.get({ fullPageCaptureLog: { jobId: "", entries: [] } });
         const current = stored.fullPageCaptureLog || { jobId: "", entries: [] };
@@ -299,6 +332,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       chrome.runtime.sendMessage({
         type: "full-capture-progress-update",
+        captureState: message.captureState,
         progress: message.progress,
         status: message.status,
         statusType: message.statusType,
@@ -322,6 +356,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "clip-selected-html") return saveSelectedHtml(message);
     if (message.type === "clip-selected-region") return saveSelectedRegion(message, sender);
     if (message.type === "begin-full-page-capture-session") {
+      assertCaptureNotCancelled(message.jobId);
       if (!sender.tab?.id) throw new Error("找不到來源分頁，無法啟用背景截圖。");
       if (!Number.isInteger(sender.tab.windowId)) throw new Error("找不到來源分頁視窗，無法啟用截圖。");
       return beginFullPageDebuggerSession(sender.tab.id, sender.tab.windowId, message.jobId);
@@ -330,17 +365,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return endFullPageDebuggerSession(message.jobId, sender.tab?.id);
     }
     if (message.type === "capture-full-page-segment") {
+      assertCaptureNotCancelled(message.jobId);
       if (!sender.tab?.id || !Number.isInteger(sender.tab.windowId)) throw new Error("找不到完整頁面截圖的來源分頁。");
       const captured = await captureTabViewport(sender.tab.id, message.options || { format: "png" }, message.jobId);
       return { ok: true, ...captured };
     }
     if (message.type === "scroll-capture-by-wheel") {
+      assertCaptureNotCancelled(message.jobId);
       if (!sender.tab?.id) throw new Error("找不到完整頁面截圖的來源分頁。");
       return dispatchCaptureWheel(message.jobId, sender.tab.id, message.x, message.y, message.deltaY);
     }
     if (message.type === "begin-full-page-download") {
       if (!sender.tab?.id || !message.jobId || typeof message.filename !== "string") throw new Error("長圖下載工作資訊不完整。");
-      pendingFullPageDownloads.set(message.jobId, { tabId: sender.tab.id, filename: message.filename, chunks: [] });
+      assertCaptureNotCancelled(message.captureJobId);
+      pendingFullPageDownloads.set(message.jobId, { captureJobId: message.captureJobId, tabId: sender.tab.id, filename: message.filename, chunks: [] });
       return { ok: true };
     }
     if (message.type === "append-full-page-download") {
@@ -358,6 +396,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.type === "finish-full-page-download") {
       const pending = pendingFullPageDownloads.get(message.jobId);
       if (!pending || pending.tabId !== sender.tab?.id) throw new Error("長圖下載工作已逾時，請重新截圖。");
+      assertCaptureNotCancelled(pending.captureJobId);
       pendingFullPageDownloads.delete(message.jobId);
       const dataUrl = pending.chunks.join("");
       if (!/^data:image\/(png|jpeg);base64,/i.test(dataUrl)) throw new Error("完整網頁圖片資料無效，無法下載。");
@@ -379,11 +418,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (!settled) { settled = true; clearTimeout(timer); reject(error); }
         }
       });
+      if (cancelledCaptureJobs.has(pending.captureJobId)) {
+        await chrome.downloads.cancel(downloadId).catch(() => {});
+        throw new Error("使用者已取消擷取。");
+      }
       return { ok: true, downloadId };
     }
   })().then(sendResponse).catch((error) => {
     console.error(error);
     sendResponse({ ok: false, message: error?.message || String(error) });
   });
+  return true;
+});
+
+// Native dropdown preview is independent of the existing page screenshot job.
+chrome.runtime.onMessage.addListener((message,sender,sendResponse)=>{
+  if(message?.type!=='open-dropdown-capture-preview')return false;
+  (async()=>{
+    if(!sender.tab?.id)throw new Error('找不到來源分頁。');
+    const snapshot=message.snapshot;
+    if(!snapshot || !Array.isArray(snapshot.rows) || !snapshot.optionCount ||
+      snapshot.rows.filter(r=>r.kind==='option').length!==snapshot.optionCount ||
+      !Number.isFinite(snapshot.width) || snapshot.width<400 || snapshot.width>1800 ||
+      !Number.isFinite(snapshot.scale) || snapshot.scale<1 || snapshot.scale>3)throw new Error('下拉清單資料不完整。');
+    const key='dropdown-capture-'+crypto.randomUUID();
+    const stored=await chrome.storage.local.get({'dropdown-capture-index':[]});
+    const previous=stored['dropdown-capture-index'].filter(k=>typeof k==='string'&&k.startsWith('dropdown-capture-'));
+    await chrome.storage.local.set({[key]:snapshot,'dropdown-capture-index':[...previous.slice(-3),key]});
+    if(previous.length>3)await chrome.storage.local.remove(previous.slice(0,-3));
+    try{await chrome.tabs.create({url:chrome.runtime.getURL('dropdown.html')+'#'+key.slice('dropdown-capture-'.length)});}
+    catch(error){await chrome.storage.local.remove(key);throw error;}
+    return {ok:true,optionCount:snapshot.optionCount};
+  })().then(sendResponse).catch(error=>sendResponse({ok:false,message:error.message}));
   return true;
 });

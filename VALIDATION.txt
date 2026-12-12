@@ -1,3 +1,7 @@
+v2.5.71 dropdown capture: native select snapshot, group/order/color preservation, wrapped long text, split image planning and count checks; independent picker/preview/download workflow. Existing full-page capture source unchanged. Live Opera/CoolPC integration not verified in this environment.
+v2.5.70: replay supplied 104 /job/94p5j geometry at 175% in production loop; verify 11 frames, bounded-clamp tail, no duplicate zero-pixel frame, real growth continues, incomplete coverage still rejected. Browser Opera output not verified.
+v2.5.69 cancellation: Node VM tests cover content cancellation, pending wait interruption, chunk transfer abort, background download guard, cleanup, popup reopen and UI state.
+Browser/Opera live capture not validated in this environment.
 v2.5.63: native_scale_test covers supplied 1842x797 DPR1.5 and 3762x1877 DPR2.625 frames plus cropped conversation; identical X/Y sampling. Frame request tests verify native PNG viewport route without explicit clips. Existing footer, feedback, back-to-top, OneNote and signed scroll loop tests pass.
 UI/OneNote/CSS geometry baseline hashes verified. Native tail spacer cleanup present in success and finally paths.
 Opera rendered output is not end-to-end verified.
@@ -13,3 +17,5 @@ v2.5.65: LinkedIn media rail classification and first-frame-only composition tes
 v2.5.66: scrollbar paint-only suppression, dynamic nodes/roots, teardown and capture regression tested. Chromium launch blocked by environment socket policy; Opera final image not verified.
 
 v2.5.67: Facebook photo-viewer narrow-column candidate, scroll probe positioning, restoration, media layout and full row coverage fixture tested. Live signed-in Facebook / Opera not verified.
+
+v2.5.68: executes production tail branch with hojenjen log (5468.4447 / 5477, max 5043, DPR 2.25) and checks insufficient-frame rejection; existing regressions passed. Live Opera output not verified.
